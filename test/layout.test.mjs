@@ -78,10 +78,10 @@ test("rejects unpaired source and duplicate metadata", async t => {
 test("validates workspace edges even when the target is already in the bundle", () => {
   const deps = { "@scarecrow173/actions-core": "workspace:*" };
   const specs = { proof: "./src/proof.ts" };
-  const path = "packages/daily/src/deep/index.ts";
-  assert.doesNotThrow(() => requireWorkspaceImport("daily", path, "../engine.ts", specs, deps));
-  assert.doesNotThrow(() => requireWorkspaceImport("daily", path, "@scarecrow173/actions-core/proof", specs, deps));
-  assert.doesNotThrow(() => requireWorkspaceImport("daily", path, "node:fs", specs, deps));
+  const path = "packages/example/src/deep/index.ts";
+  assert.doesNotThrow(() => requireWorkspaceImport("example", path, "../engine.ts", specs, deps));
+  assert.doesNotThrow(() => requireWorkspaceImport("example", path, "@scarecrow173/actions-core/proof", specs, deps));
+  assert.doesNotThrow(() => requireWorkspaceImport("example", path, "node:fs", specs, deps));
   for (const spec of [
     "../../../core/src/proof.ts",
     "../../../track-ci/src/index.ts",
@@ -89,10 +89,10 @@ test("validates workspace edges even when the target is already in the bundle", 
     "@scarecrow173/action-track-ci",
     "typescript",
   ]) {
-    assert.throws(() => requireWorkspaceImport("daily", path, spec, specs, deps), /outside workspace package boundary/);
+    assert.throws(() => requireWorkspaceImport("example", path, spec, specs, deps), /outside workspace package boundary/);
   }
   assert.throws(() => requireWorkspaceImport("core", "packages/core/src/proof.ts",
-    "@scarecrow173/action-daily", specs), /outside workspace package boundary/);
+    "@scarecrow173/action-example", specs), /outside workspace package boundary/);
 });
 
 test("rejects undeclared or third-party bundle source and non-builtin runtime imports", () => {
@@ -113,21 +113,21 @@ test("rejects undeclared or third-party bundle source and non-builtin runtime im
 
 function packageFixture(t, source, overrides = {}) {
   const core = { name: "@scarecrow173/actions-core", private: true, exports: { "./proof": "./src/proof.ts" } };
-  const daily = {
-    name: "@scarecrow173/action-daily", private: true,
+  const example = {
+    name: "@scarecrow173/action-example", private: true,
     dependencies: { "@scarecrow173/actions-core": "workspace:*" },
   };
   return fixture(t, {
     "packages/core/package.json": JSON.stringify(core),
     "packages/core/src/proof.ts": "export interface X {}",
-    "packages/daily/package.json": JSON.stringify(daily),
-    "packages/daily/src/index.ts": source,
+    "packages/example/package.json": JSON.stringify(example),
+    "packages/example/src/index.ts": source,
     ...overrides,
   });
 }
 
 test("enforces declared dependency and type-only, re-export, and dynamic imports", async t => {
-  const actions = [{ slug: "daily" }];
+  const actions = [{ slug: "example" }];
   const good = await packageFixture(t, 'import type { X } from "@scarecrow173/actions-core/proof";');
   await requireWorkspaceBoundaries(good, actions);
   for (const source of [
@@ -141,23 +141,23 @@ test("enforces declared dependency and type-only, re-export, and dynamic imports
     await assert.rejects(requireWorkspaceBoundaries(bad, actions), /outside workspace package boundary/);
   }
   const undeclared = await packageFixture(t, 'import type { X } from "@scarecrow173/actions-core/proof";', {
-    "packages/daily/package.json": JSON.stringify({ name: "@scarecrow173/action-daily", private: true }),
+    "packages/example/package.json": JSON.stringify({ name: "@scarecrow173/action-example", private: true }),
   });
   await assert.rejects(requireWorkspaceBoundaries(undeclared, actions), /outside workspace package boundary/);
 });
 
 test("allows a leaf with its own declared third-party dependency and no core dependency", async t => {
   const root = await packageFixture(t, 'import "small-package/feature";', {
-    "packages/daily/package.json": JSON.stringify({
-      name: "@scarecrow173/action-daily", private: true, dependencies: { "small-package": "1.0.0" },
+    "packages/example/package.json": JSON.stringify({
+      name: "@scarecrow173/action-example", private: true, dependencies: { "small-package": "1.0.0" },
     }),
   });
-  const deps = (await requireWorkspaceBoundaries(root, [{ slug: "daily" }])).get("daily");
-  assert.doesNotThrow(() => requireIsolatedBundle("daily", {
-    inputs: { "packages/daily/src/index.ts": {}, "node_modules/.pnpm/small-package@1.0.0/node_modules/small-package/main.js": {} },
+  const deps = (await requireWorkspaceBoundaries(root, [{ slug: "example" }])).get("example");
+  assert.doesNotThrow(() => requireIsolatedBundle("example", {
+    inputs: { "packages/example/src/index.ts": {}, "node_modules/.pnpm/small-package@1.0.0/node_modules/small-package/main.js": {} },
     outputs: {},
   }, deps));
-  assert.throws(() => requireIsolatedBundle("daily", {
-    inputs: { "packages/daily/src/index.ts": {}, "packages/core/src/proof.ts": {} }, outputs: {},
+  assert.throws(() => requireIsolatedBundle("example", {
+    inputs: { "packages/example/src/index.ts": {}, "packages/core/src/proof.ts": {} }, outputs: {},
   }, deps), /bundles source outside/);
 });

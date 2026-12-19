@@ -5,15 +5,14 @@ Independent CI components for GitHub.com. Pin each repository reference to a rev
 | Action | Purpose | Caller permissions |
 | --- | --- | --- |
 | [`verify-checkout`](actions/verify-checkout/action.yml) | Compare the actual Git HEAD with the event and optional expected SHA. Outputs `actual-sha`. | No token; the checkout step normally needs `contents: read`. |
-| [`daily`](actions/daily/action.yml) | Decide whether a verification workflow needs to run and optionally dispatch it. | `contents: read`, `actions: read` for dry-run; `actions: write` to dispatch. |
 | [`track-ci`](actions/track-ci/action.yml) | Reconcile at most one open CI failure issue per repository/workflow/branch. | `contents: read`, `actions: read`, `issues: read` for dry-run; `issues: write` to update. Requires `gh` (preinstalled on GitHub-hosted Ubuntu). |
 
-See [CI automation usage and profiles](docs/ci-automation.md) for caller examples and migration. Use trusted default-branch callers. Both control actions default to dry-run and do not load product code, artifacts or caller scripts.
+See [CI automation usage and profiles](docs/ci-automation.md) for caller examples and migration. Use trusted default-branch callers. The tracker defaults to dry-run and does not load product code, artifacts or caller scripts.
 
 ## Repository layout
 
 - **Public Actions**: `actions/<id>/action.yml` is the stable step entry (`scarecrow173/actions/actions/<id>@<FULL_SHA>`). Each Node Action ships its own committed `dist/index.mjs`; the shell composite keeps its script beside its manifest.
-- **Workspace**: `packages/core` is a private, dependency-free library exposing only `@scarecrow173/actions-core/proof` and `/runner`. Each Node Action owns a private `packages/<id>` package with its engine, entrypoint and unit tests. The two current Actions depend on core with `workspace:*`; core never imports an Action, and siblings never import each other. Any external library needed by a future Action must be declared in that Action and bundled, not inherited from the root. The root owns development tools, distribution builds and integration tests, with one pnpm lockfile. Neither the shell Action nor workflow YAML is a Node package.
+- **Workspace**: `packages/core` is a private, dependency-free library exposing only `@scarecrow173/actions-core/proof` and `/runner`. Each Node Action owns a private `packages/<id>` package with its engine, entrypoint and unit tests. The tracker depends on core with `workspace:*`; core never imports an Action, and siblings never import each other. Any external library needed by a future Action must be declared in that Action and bundled, not inherited from the root. The root owns development tools, distribution builds and integration tests, with one pnpm lockfile. Neither the shell Action nor workflow YAML is a Node package.
 - **Workflows**: [`.github/workflows/check.yml`](.github/workflows/check.yml) checks this repository on manual dispatch. It is not a consumer-facing reusable workflow. Reuse an Action at `steps[*].uses` for a single step. When callers need the same complete job, expose a YAML with `on: workflow_call` **directly** in `.github/workflows/` (no subdirectories); call it from `jobs.<id>.uses`. Its default checkout targets the caller, so do not assume `./actions/…` refers to this repository.
 
 GitHub documents [workflow reuse](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows) and [JavaScript Action distribution](https://docs.github.com/en/actions/tutorials/create-actions/create-a-javascript-action#commit-tag-and-push-your-action). [CodeQL's nested Action](https://github.com/github/codeql-action/blob/main/upload-sarif/action.yml) and [GitHub's reusable check-dist workflow](https://github.com/actions/reusable-workflows/blob/main/.github/workflows/check-dist.yml) illustrate the two layouts.
@@ -29,9 +28,9 @@ pnpm install --frozen-lockfile --ignore-scripts
 pnpm run build
 pnpm test
 # Run only a workspace package's unit tests:
-pnpm --filter @scarecrow173/action-daily test
+pnpm --filter @scarecrow173/action-track-ci test
 ```
 
 Commit changed bundles with their sources, not handwritten edits to generated files. Unit tests use Node 24's native erasable TypeScript support. Integration tests use distributed entrypoints, local Git and offline API/command fixtures. The manual maintenance workflow verifies the checked-in bundles without rewriting them or starting product CI.
 
-The decision engine, tracker and job provenance checks were adapted from [Ruviform's CI code](https://github.com/scarecrow173/ruviform/tree/05de5bafc822771cefcf24bf6d38685c8fa4ae57/ci). This repository does not grant or change a license for that source.
+The tracker and job provenance checks were adapted from [Ruviform's CI code](https://github.com/scarecrow173/ruviform/tree/05de5bafc822771cefcf24bf6d38685c8fa4ae57/ci). This repository does not grant or change a license for that source.
