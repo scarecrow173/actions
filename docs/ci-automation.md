@@ -14,7 +14,11 @@ Use the exact Jobs API **display names** of your matrix legs and the checkout st
 }
 ```
 
-An optional job must still **exist**. An allowed interruption is not an executed test. Actual failed steps, including a failed checkout proof, cannot be excused by cancellation. Undeclared extra jobs and missing expected jobs cannot attest a new successful run. A partial rerun can inherit only correlated job evidence from the same run and commit; a changing attempt is not trusted. Optional-only failure is not product success. `legacySummaryJobs` lists known retired report jobs; legacy evidence cannot close a current failure. For jobs that intentionally do not check out code, a profile may additionally specify:
+Move only those **exact job names** from `requiredJobs` to `optionalJobs` whose interruptions your repository accepts. The lists must not overlap. Both optional settings default to empty. The example ignores only `cancelled` and `abandoned` for “Hardware smoke”; `skipped` remains an error unless explicitly allowed. The job must still exist. Its own `failure`, `timed_out` or `startup_failure`, a concrete failed/timed-out step, and a failed earlier attempt followed only by interruptions still count as failures. A runner-startup diagnostic inside a selected cancelled/abandoned job is not by itself a test failure. Other jobs remain mandatory, regardless of OS.
+
+A raw failure caused only by these interruptions neither opens nor recovers an issue. A raw success can recover only on independently verified required work with the usual ordering, ancestry and branch-tip checks. The interrupted jobs remain NotRun in both cases; the decision report lists them in `effective.run.optionalNotRunJobs` when the effective run was assessed. Undeclared extra jobs and missing expected jobs cannot attest a successful current run. Partial reruns must correlate to the same run and commit. `legacySummaryJobs` lists retired report jobs: without a current checkout marker they are not current proof; mixed with a current marker they are unexpected lanes.
+
+For jobs that intentionally do not check out code, a profile may additionally specify:
 ```json
 "jobEvidence": [
   {"job": "Read dependency metadata", "kind": "status-only"},

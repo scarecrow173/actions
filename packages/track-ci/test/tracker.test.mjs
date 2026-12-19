@@ -1629,6 +1629,28 @@ test("run: only optional Mac cancellation does not file or close; actual Mac fai
   assert.ok((await run({ reconcile: true, client, scope })).applied.some((a) => a.type === "create"));
 });
 
+test("event and reconcile: optional runner startup interruption neither files nor recovers; concrete failures still file", async () => {
+  for (const reconcile of [false, true]) {
+    for (const nested of ["startup_failure", "failure", "timed_out"]) {
+      const jobs = macOnlyAttempt();
+      jobs.find(j => j.name === "platform-preview").steps = [{ name: "Start", conclusion: nested }];
+      for (const tracked of [false, true]) {
+        const client = mockClient({
+          history: [histRun(200, SHA_B, "failure", T2)],
+          attemptJobs: { 200: jobs }, issues: tracked ? [managedIssue(42, failureState())] : [],
+          branchSha: SHA_B,
+        });
+        const outcome = await run({ scope, client, reconcile, ...(reconcile ? {} : {
+          payload: payload({ workflow_run: { id: 200, head_sha: SHA_B, updated_at: T2 } }),
+        }) });
+        if (nested === "startup_failure") assert.deepEqual(outcome.effective.run.optionalNotRunJobs, ["platform-preview"]);
+        assert.equal(outcome.applied.some(a => a.type === "create"), !tracked && nested !== "startup_failure");
+        assert.ok(!outcome.applied.some(a => a.type === "close-recovered"));
+      }
+    }
+  }
+});
+
 test("run: unavailable Full CI attempt API never writes a failure issue or closes one", async () => {
   const client = mockClient({ history: [histRun(200, SHA_C, "success", T2)], failOn: "getFullCiAttempt" });
   await assert.rejects(run({ reconcile: true, client, scope }), /Jobs API unavailable/);

@@ -133,6 +133,53 @@ test("optional lane cancellation cannot conceal an actual failed step", () => {
   assert.equal(proof.assess({ ...run, conclusion: "failure" }, rows).outcome, "failure");
 });
 
+test("only selected interrupted jobs can ignore a startup diagnostic; required and actual failures remain", () => {
+  const failed = { ...run, conclusion: "failure" };
+  for (const interrupt of ["cancelled", "abandoned"]) {
+    const rows = ok();
+    Object.assign(rows[2], { conclusion: interrupt, steps: [{ name: "Start runner", conclusion: "startup_failure" }] });
+    const result = proof.assess(failed, rows);
+    assert.equal(result.outcome, "optional-not-run");
+    assert.deepEqual(result.notRun, [config.optionalJobs[0]]);
+    // A green workflow may still certify independently verified required work, never the interrupted job.
+    assert.equal(proof.assess(run, rows).outcome, "verified");
+    assert.deepEqual(proof.assess(run, rows).notRun, [config.optionalJobs[0]]);
+    for (const conclusion of ["failure", "timed_out"]) {
+      const withFailure = [...rows.slice(0, 2), { ...rows[2], steps: [...rows[2].steps, { conclusion }] }];
+      assert.equal(proof.assess(failed, withFailure).outcome, "failure");
+    }
+    const strict = createProof({ ...config, requiredJobs: [...config.requiredJobs, ...config.optionalJobs],
+      optionalJobs: [], optionalNotRunConclusions: [] });
+    assert.equal(strict.assess(failed, rows).outcome, "failure");
+    // An optional job's startup_failure conclusion is not itself configured as NotRun.
+    assert.equal(proof.assess(failed, [...rows.slice(0, 2), { ...rows[2], conclusion: "startup_failure" }]).outcome, "failure");
+    const requiredStart = rows.map((j, i) => i === 0 ? { ...j, steps: [...j.steps, { conclusion: "startup_failure" }] } : j);
+    assert.equal(proof.assess(run, requiredStart).outcome, "failure");
+  }
+});
+
+test("an earlier real failure cannot be hidden by a later interrupted startup", async () => {
+  const target = { ...run, attempt: 2, conclusion: "failure" };
+  const exact = [job(config.optionalJobs[0], 100, {
+    run_attempt: 2, conclusion: "cancelled", steps: [{ conclusion: "startup_failure" }],
+  })];
+  for (const previousStep of ["startup_failure", "failure", "timed_out"]) {
+    const prior = ok();
+    Object.assign(prior[2], { conclusion: "abandoned", steps: [{ conclusion: previousStep }] });
+    const rows = await proof.readAttempt(fake(target, { exact, history: [...prior, ...exact] }).request, repo, target);
+    assert.equal(proof.assess(target, rows).outcome, previousStep === "startup_failure" ? "optional-not-run" : "failure");
+  }
+});
+
+test("legacy-only evidence is inconclusive; a retired lane in current evidence is a schema failure", () => {
+  const legacy = job("old-aggregate", 77, { steps: [] });
+  const rows = ok().map(j => ({ ...j, steps: [] }));
+  assert.equal(proof.assess(run, [...rows, legacy]).outcome, "unverified");
+  assert.equal(proof.assess(run, [...ok(), legacy]).outcome, "failure");
+  // A marker on an undeclared job cannot turn malformed current evidence into ignored legacy data.
+  assert.equal(proof.assess(run, [...rows, legacy, job("unexpected", 81)]).outcome, "failure");
+});
+
 test("absence of current marker on legacy run is unverified, a known failed lane is failure", () => {
   const rows = [...ok().map((j) => ({ ...j, steps: [] })), job("old-aggregate", 77, { conclusion: "failure", steps: [] })];
   const target = { ...run, conclusion: "failure" };
