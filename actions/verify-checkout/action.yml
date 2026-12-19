@@ -1,0 +1,34 @@
+name: Verify checkout
+description: Verify that a local Git checkout matches the triggering commit and optional expected commit.
+inputs:
+  event-sha:
+    description: Lowercase 40-hex commit SHA for the event that must be verified.
+    default: ${{ github.sha }}
+  expected-sha:
+    description: Additional 40-hex commit SHA to match, when supplied.
+    default: ''
+  expected-required:
+    description: Require expected-sha (true or false).
+    default: 'false'
+  expected-case-insensitive:
+    description: Accept uppercase A-F in expected-sha (true or false).
+    default: 'false'
+  working-directory:
+    description: Directory inside the checkout under test.
+    default: ${{ github.workspace }}
+outputs:
+  actual-sha:
+    description: The verified lowercase Git HEAD commit SHA.
+    value: ${{ steps.verify.outputs.actual_sha }}
+runs:
+  using: composite
+  steps:
+    - id: verify
+      shell: bash
+      env:
+        CHECKOUT_EVENT_SHA: ${{ inputs.event-sha }}
+        CHECKOUT_EXPECTED_SHA: ${{ inputs.expected-sha }}
+        CHECKOUT_EXPECTED_REQUIRED: ${{ inputs.expected-required }}
+        CHECKOUT_EXPECTED_CASE_INSENSITIVE: ${{ inputs.expected-case-insensitive }}
+        CHECKOUT_DIRECTORY: ${{ inputs.working-directory }}
+      run: bash "${GITHUB_ACTION_PATH}/verify.sh"
