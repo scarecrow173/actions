@@ -13,6 +13,9 @@ inputs:
   workflow-name:
     description: Exact display name of the workflow being tracked.
     required: true
+  issue-subject:
+    description: Optional display subject for generated issue titles; defaults to the workflow display name.
+    default: ''
   issue-label:
     description: Label identifying this scope's failure issue.
     default: ci-failure

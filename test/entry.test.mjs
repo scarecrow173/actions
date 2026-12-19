@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -26,7 +26,7 @@ globalThis.fetch=async(url,options={})=>{
  let val;
  if(p==="/repos/"+repo) val={full_name:repo,default_branch:branch};
  else if(p==="/repos/"+repo+"/git/ref/heads/"+branch) val={object:{sha}};
- else if(p==="/repos/"+repo+"/actions/workflows/quality.yml/runs") val={workflow_runs:[]};
+ else if(p==="/repos/"+repo+"/actions/workflows/quality.yml/runs") val={total_count:0,workflow_runs:[]};
  else throw Error("unexpected route "+p);
  return new Response(JSON.stringify(val),{status:200});
 };
@@ -39,7 +39,7 @@ printf '%s\\n' "$*" >> '${log}'
 [ "$GH_HOST" = github.com ] && [ "$GH_TOKEN" = local-fiction ] || exit 80
 case "$*" in
  *"-X"*|*"-f "*) exit 83 ;;
- *"/actions/workflows/quality.yml/runs?"*) printf '%s\\n' '{"workflow_runs":[]}' ;;
+ *"/actions/workflows/quality.yml/runs?"*) printf '%s\\n' '{"total_count":0,"workflow_runs":[]}' ;;
  *"/branches/trunk"*) printf '%s\\n' '{"commit":{"sha":"${sha}"}}' ;;
  *"/issues?"*) exit 0 ;;
  *) exit 84 ;;
@@ -65,6 +65,7 @@ test("tracker native entry reconciles from gh history without creating a label o
  const report=JSON.parse(readFileSync(path));assert.equal(report.scope.branch,"trunk");assert.equal(report.scope.workflow,"Nightly Quality");
 });
 for (const [name,opts] of [
+ ["missing writable runner report destination",{env:{GITHUB_OUTPUT:"", "INPUT_DRY-RUN":"false"}}],
  ["pull_request_target",{env:{GITHUB_EVENT_NAME:"pull_request_target"}}],
  ["manual non-default ref",{env:{GITHUB_REF:"refs/heads/dev","INPUT_DRY-RUN":"false",GITHUB_EVENT_NAME:"workflow_dispatch"}}],
  ["case-sensitive opt-in",{env:{"INPUT_DRY-RUN":"FALSE"}}],
