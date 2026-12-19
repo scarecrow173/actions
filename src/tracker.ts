@@ -1,6 +1,86 @@
 // Generic CI failure Issue tracker and history reconciliation.
 // Adapted from scarecrow173/ruviform ci/tracker/tracker.mjs; keep issue marker compatibility.
 import { execFileSync } from "node:child_process";
+import type { ProofRun } from "./proof.js";
+
+export interface TrackerScope {
+  repo: string; workflow: string; workflowFile: string; branch: string;
+  label: string; allowedEvents: string[]; title?: string;
+}
+type ScopeInput = Partial<TrackerScope>;
+type MarkerScope = Pick<TrackerScope, "repo" | "workflow" | "branch">;
+type RunKind = "success" | "failure" | "operational" | "pending" | "unknown" | "observed";
+type Order = "newer" | "stale" | "same" | "ambiguous";
+type Coverage = "identical" | "ahead" | "behind" | "diverged";
+type RawRepository = { full_name?: unknown; fork?: unknown };
+type RawRun = {
+  id?: unknown; head_sha?: unknown; html_url?: unknown; conclusion?: unknown;
+  event?: unknown; run_attempt?: unknown; updated_at?: unknown; run_started_at?: unknown;
+  head_branch?: unknown; head_repository?: RawRepository | null; repository?: RawRepository | null;
+  status?: unknown; path?: unknown; name?: unknown;
+};
+type RawPayload = { workflow_run?: RawRun; action?: unknown; repository?: RawRepository | null };
+type RunKey = { id?: number | null; runId?: number | null; attempt?: number | null; updatedAt?: string | null };
+type RunRef = { runId: number | null | undefined; attempt: number; updatedAt: string | null };
+type AnyRun = RunKey & {
+  id?: number | null; sha?: string | null; url?: string | null; conclusion?: string | null;
+  event?: unknown; branch?: unknown; repo?: unknown; status?: unknown; pending?: boolean;
+  startedAt?: string | null; src?: string; fullCiVerification?: string;
+};
+type FullRun = AnyRun & { id: number; sha: string; attempt: number };
+type Candidate = { kind: RunKind; run: AnyRun };
+type Newest = Candidate & { ambiguous: boolean };
+type Classification =
+  | { kind: "skip"; reason: string; run?: never }
+  | { kind: "reconcile"; reason?: never; run?: never }
+  | { kind: RunKind; reason?: never; run: FullRun };
+type Job = { name?: unknown; conclusion?: unknown };
+type Issue = { pull_request?: unknown; number?: number; body?: unknown };
+type Verification = { outcome: string; jobs?: readonly Job[]; reasons?: readonly string[] };
+export interface TrackerProof<Attempt = unknown> {
+  profile: { workflowFile: string };
+  readAttempt(request: (path: string) => unknown, repo: string, run: ProofRun): Promise<Attempt>;
+  assess(run: ProofRun, attempt: Attempt): Verification;
+}
+type HistoryEntry = { kind: string; runId?: number | null; attempt?: number | null; updatedAt?: string | null; sha?: string | null; conclusion?: string | null; at?: unknown; src: string };
+type Failure = {
+  runId?: number | null; sha?: string | null; attempt?: number | null; updatedAt?: string | null;
+  runUrl?: string | null; conclusion?: string | null; firstSha?: string | null; firstAt?: string | null;
+  lastAt?: string | null; jobs?: Job[];
+};
+type State = { latest?: RunRef | null; failure?: Failure; history?: HistoryEntry[]; operationalNote?: string | null };
+type CurrentState = State & { latest: RunRef; failure: Failure; history: HistoryEntry[] };
+type RawState = State & { latestRunId?: number; latestAttempt?: number };
+type Marker = { scope: MarkerScope; state: CurrentState };
+type Managed = { number: number; marker: Marker };
+type Recovery = Pick<Failure, "sha" | "runId" | "attempt" | "runUrl">;
+type Action =
+  | { type: "noop"; reason: string; issue?: never; recovery?: never }
+  | { type: "close-duplicate"; issue: number; canonical: number | null; reason?: never; recovery?: never }
+  | { type: "create"; issue?: number | null; state: State; reason?: never; recovery?: never }
+  | { type: "update" | "merge-state"; issue: number; state: State; reason?: never; recovery?: never }
+  | { type: "close-recovered"; issue: number; recovery: Recovery; reason?: never };
+export interface TrackerResult {
+  scope: TrackerScope; dryRun: boolean; mode: "reconcile" | "event";
+  classified: Classification; effective: Newest | null; canonical: number | null;
+  actions: Action[]; applied: Action[]; mainHead: string | null;
+}
+type IssueData = { title: string; body: string; labels: string[] };
+export interface TrackerClient<Attempt = unknown> {
+  listOpenIssues(label: string): Promise<Issue[]>;
+  getRunHistory(opts: { workflowFile: string; branch: string }): Promise<RawRun[]>;
+  getFullCiAttempt(run: ProofRun): Promise<Attempt>;
+  getRunJobs(runId: number, attempt: number): Promise<Job[]>;
+  compareCommits(base: string, head: string): Promise<Coverage>;
+  getBranchHead(branch: string): Promise<{sha: unknown}>;
+  ensureLabel(name: string, color: string): Promise<void>;
+  createIssue(issue: IssueData): Promise<Issue>;
+  updateIssue(number: number, issue: Omit<IssueData, "labels">): Promise<unknown>;
+  addComment(number: number, body: string): Promise<unknown>;
+  closeIssue(number: number): Promise<unknown>;
+}
+export type GhExecFile = (file: string, args: string[], options: { encoding: "utf8" }) => string;
+
 
 
 // ---------------------------------------------------------------- scope ---
@@ -20,7 +100,7 @@ const FILTERED_HISTORY_CAP = 1000;
 export const ALLOWED_EVENTS = ["push", "workflow_dispatch"];
 
 // Issue identity is carried by the historical marker, not the title.
-export function issueTitle(scope) {
+export function issueTitle(scope: TrackerScope) {
   const what = sanitizeText(scope.title ?? scope.workflow, 60);
   return `[CI failure][${sanitizeText(scope.branch, 60)}] ${what || "workflow"} failed`;
 }
@@ -51,7 +131,7 @@ const ISO_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,30}))?(Z|([+-])
 // Compare chronological instants, not RFC3339 string representations.
 // Parse the local calendar first to reject dates JS would silently roll
 // into the next month; retain fractions without rounding to milliseconds.
-function instant(value) {
+function instant(value: unknown): [number, string] | null {
   const m = typeof value === "string" ? ISO_RE.exec(value) : null;
   if (m == null) return null;
   const local = Date.parse(m[1] + "Z");
@@ -64,22 +144,22 @@ function instant(value) {
   return [local - offset, (m[2] ?? "").replace(/0+$/, "")];
 }
 
-function cmp(a, b) {
+function cmp<T extends string | number>(a: T, b: T) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function compareInstants(left, right) {
+function compareInstants(left: unknown, right: unknown) {
   const a = instant(left);
   const b = instant(right);
   if (a == null || b == null) return a == null && b == null ? 0 : a == null ? -1 : 1;
   return cmp(a[0], b[0]) || cmp(a[1], b[1]);
 }
 
-export function sanitizeSha(v) {
+export function sanitizeSha(v: unknown) {
   return typeof v === "string" && SHA_RE.test(v) ? v : null;
 }
 
-export function sanitizeUrl(v) {
+export function sanitizeUrl(v: unknown) {
   if (typeof v !== "string" || v.length > 500) return null;
   if (!v.startsWith("https://github.com/")) return null;
   // printable ASCII only — no control characters or whitespace tricks.
@@ -90,29 +170,29 @@ export function sanitizeUrl(v) {
 // Free-form text taken from API metadata (job names, branch names, OS
 // labels). Strip control characters, `|` (table injection), and backticks;
 // bound the length.
-export function sanitizeText(v, max = 100) {
+export function sanitizeText(v: unknown, max = 100) {
   if (typeof v !== "string") return "";
   const cleaned = v.replace(/[\x00-\x1f\x7f|`]/g, "").trim();
   return cleaned.length > max ? `${cleaned.slice(0, max)}…` : cleaned;
 }
 
-export function sanitizeConclusion(v) {
+export function sanitizeConclusion(v: unknown) {
   return typeof v === "string" && HONORED_CONCLUSIONS.includes(v) ? v : "unknown";
 }
 
-export function sanitizeRunId(v) {
+export function sanitizeRunId(v: unknown) {
   return typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null;
 }
 
-function sanitizeIso(v) {
-  return instant(v) == null ? null : v;
+function sanitizeIso(v: unknown) {
+  return typeof v === "string" && instant(v) != null ? v : null;
 }
 
 // ----------------------------------------------------------- classify ----
 
 export function createTrackerScope({
   repo, workflow, workflowFile, branch, allowedEvents = ALLOWED_EVENTS, label = TRACKER_LABEL, title,
-} = {}) {
+}: ScopeInput = {}): TrackerScope {
   assertRepo(repo);
   if (typeof workflow !== "string" || workflow.trim() !== workflow || !workflow || sanitizeText(workflow, 200) !== workflow)
     throw new Error("workflow must be a nonempty display name without markup or control characters");
@@ -127,18 +207,18 @@ export function createTrackerScope({
   return { repo, workflow, workflowFile, branch, allowedEvents: [...new Set(allowedEvents)], label, title };
 }
 
-function assertRepo(repo) {
+function assertRepo(repo: unknown): asserts repo is string {
   if (typeof repo !== "string" || !/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+$/.test(repo) || repo.endsWith("/.") || repo.endsWith("/.."))
     throw new Error("repo must be owner/name");
 }
 
-function matchesWorkflowPath(actual, file) {
+function matchesWorkflowPath(actual: string, file: string) {
   const [path] = actual.split("@", 1);
   return path === file || path === `.github/workflows/${file}`;
 }
 
 // success | failure | operational for any conclusion value.
-export function kindOfConclusion(conclusion) {
+export function kindOfConclusion(conclusion: unknown) {
   const c = sanitizeConclusion(conclusion);
   if (c === "success") return "success";
   if (FAILURE_CONCLUSIONS.includes(c)) return "failure";
@@ -147,7 +227,7 @@ export function kindOfConclusion(conclusion) {
 
 // Normalize a raw workflow_run-shaped record (event payload or runs-list
 // item) into the internal run shape. Returns null on malformed metadata.
-function normalizeRun(wr, scope) {
+function normalizeRun(wr: RawRun | null | undefined, _scope: TrackerScope): FullRun | null {
   if (wr == null || typeof wr !== "object") return null;
   const id = sanitizeRunId(wr.id);
   const sha = sanitizeSha(wr.head_sha);
@@ -184,7 +264,7 @@ function normalizeRun(wr, scope) {
 //               or workflow identity): fail-closed evidence — it blocks
 //               every close and prevents resolved-suppression, and is
 //               never itself a success, failure, or issue trigger.
-export function classifyHistoryRecord(raw, scope) {
+export function classifyHistoryRecord(raw: RawRun | null | undefined, scope: TrackerScope): { disposition: "out" } | { disposition: "in"; run: FullRun } | { disposition: "unknown"; run: AnyRun } {
   const partial = {
     id: sanitizeRunId(raw?.id) ?? null,
     sha: sanitizeSha(raw?.head_sha) ?? null,
@@ -192,7 +272,7 @@ export function classifyHistoryRecord(raw, scope) {
     updatedAt: sanitizeIso(raw?.updated_at) ?? null,
     conclusion: null,
   };
-  const unknown = { disposition: "unknown", run: partial };
+  const unknown = { disposition: "unknown" as const, run: partial };
   if (raw == null || typeof raw !== "object") return unknown;
   const headRepo = raw.head_repository?.full_name ?? null;
   const parentRepo = raw.repository?.full_name ?? null;
@@ -202,7 +282,7 @@ export function classifyHistoryRecord(raw, scope) {
     (headRepo != null && headRepo !== scope.repo) ||
     (parentRepo != null && parentRepo !== scope.repo) ||
     (raw.head_branch != null && raw.head_branch !== scope.branch) ||
-    (raw.event != null && !scope.allowedEvents.includes(raw.event)) ||
+    (raw.event != null && !scope.allowedEvents.some((allowed) => allowed === raw.event)) ||
     (path != null && !matchesWorkflowPath(path, scope.workflowFile)) ||
     (wname != null && wname !== scope.workflow)
   ) {
@@ -212,7 +292,7 @@ export function classifyHistoryRecord(raw, scope) {
     headRepo === scope.repo &&
     raw.head_repository?.fork !== true &&
     raw.head_branch === scope.branch &&
-    scope.allowedEvents.includes(raw.event) &&
+    scope.allowedEvents.some((allowed) => allowed === raw.event) &&
     (path != null || wname != null) &&
     typeof raw.status === "string" &&
     partial.id != null &&
@@ -230,9 +310,10 @@ export function classifyHistoryRecord(raw, scope) {
 // branch via an allowed event. Anything else — fork
 // runs, PR auxiliary runs, other branches, non-completed actions — is a
 // hard `skip` and must not touch issues.
-export function classifyRun(payload, scope) {
+export function classifyRun(input: unknown, scope: TrackerScope): Classification {
+  const payload = input as RawPayload | null | undefined;
   const wr = payload?.workflow_run;
-  const skip = (reason) => ({ kind: "skip", reason });
+  const skip = (reason: string): Classification => ({ kind: "skip", reason });
   if (payload?.action !== "completed") return skip(`action:${sanitizeText(payload?.action) || "missing"}`);
   if (wr == null || typeof wr !== "object") return skip("no-workflow_run");
   if (wr.head_repository?.full_name !== scope.repo || wr.head_repository?.fork === true ||
@@ -258,7 +339,7 @@ export function classifyRun(payload, scope) {
   ) {
     return skip(`workflow:${sanitizeText(wname ?? wpath, 200) || "unknown"}`);
   }
-  if (!scope.allowedEvents.includes(wr.event)) {
+  if (!scope.allowedEvents.some((allowed) => allowed === wr.event)) {
     return skip(`event:${sanitizeText(wr.event) || "unknown"}`);
   }
   // action === "completed" must agree with the run status — a missing or
@@ -281,7 +362,7 @@ const MARKER_RE = new RegExp(`^\\s*<!--\\s*${MARKER_TAG}:([\\s\\S]*?)-->`);
 // body, carrying scope + machine state. Issues carrying the label but no
 // parseable marker (or a marker for a different scope) are foreign and must
 // never be modified.
-export function renderMarker(scope, state) {
+export function renderMarker(scope: TrackerScope, state: State) {
   const json = JSON.stringify({
     v: 1,
     scope: { repo: scope.repo, workflow: scope.workflow, branch: scope.branch },
@@ -298,8 +379,7 @@ export function renderMarker(scope, state) {
 // A run reference is one atomic ordering tuple — never assembled by
 // field-wise max (mixing fields from different runs fabricates a run that
 // never existed).
-function refOf(run) {
-  if (run == null) return null;
+function refOf(run: RunKey): RunRef {
   return {
     runId: run.id ?? run.runId,
     attempt: run.attempt ?? 1,
@@ -310,7 +390,7 @@ function refOf(run) {
 // Backward-compatible marker state: `latest` is the canonical tuple form;
 // legacy `latestRunId`/`latestAttempt` flat fields are mapped in (their
 // updatedAt is unknown → cross-run order becomes ambiguous → conservative).
-function normalizeState(state) {
+function normalizeState(state: RawState | null | undefined): CurrentState | null {
   if (state == null || typeof state !== "object") return null;
   const failure = state.failure;
   if (
@@ -335,11 +415,11 @@ function normalizeState(state) {
   };
 }
 
-export function parseMarker(body) {
+export function parseMarker(body: unknown) {
   if (typeof body !== "string") return null;
   const m = MARKER_RE.exec(body);
   if (m == null) return null;
-  let parsed;
+  let parsed: { v?: unknown; scope?: MarkerScope; state?: RawState } | null;
   try {
     parsed = JSON.parse(m[1]);
   } catch {
@@ -372,7 +452,7 @@ export function parseMarker(body) {
 // Same id → attempt is authoritative (attempts are strictly sequential).
 // Different ids → updated_at is the completion-order signal; a rerun of an
 // old run can land after a newer run, which (id, attempt) alone misses.
-export function compareRunOrder(run, ref) {
+export function compareRunOrder(run: RunKey, ref?: RunRef | Failure | null): Order {
   if (ref == null) return "newer";
   const rid = run.id ?? run.runId;
   const ra = run.attempt ?? 1;
@@ -390,19 +470,19 @@ export function compareRunOrder(run, ref) {
 // State advancement tolerates ambiguity by falling back to run-id
 // monotonicity (a higher id was created later). CLOSE decisions never use
 // this — they require strict "newer".
-function orderForState(run, ref) {
+function orderForState(run: RunKey, ref?: RunRef | Failure | null) {
   const o = compareRunOrder(run, ref);
   if (o !== "ambiguous") return o;
   const rid = run.id ?? run.runId;
-  return rid > ref.runId ? "newer" : rid < ref.runId ? "stale" : "same";
+  return (rid as number) > (ref?.runId as number) ? "newer" : (rid as number) < (ref?.runId as number) ? "stale" : "same";
 }
 
 // Strict close-order predicate: ambiguity is not newer.
-export function isNewerRun(run, ref) {
+export function isNewerRun(run: RunKey, ref?: RunRef | Failure | null) {
   return compareRunOrder(run, ref) === "newer";
 }
 
-export function scopeMatches(markerScope, scope) {
+export function scopeMatches(markerScope: MarkerScope, scope: TrackerScope) {
   return (
     markerScope.repo === scope.repo &&
     markerScope.workflow === scope.workflow &&
@@ -414,15 +494,15 @@ export function scopeMatches(markerScope, scope) {
 
 // Deterministic argmax key — picks a representative; NOT an ordering proof.
 // Ordering proofs go through compareRunOrder and may answer "ambiguous".
-function compareSortKey(a, b) {
+function compareSortKey(a: RunKey, b: RunKey) {
   return compareInstants(a.updatedAt, b.updatedAt) ||
-    cmp(a.id ?? a.runId, b.id ?? b.runId) || cmp(a.attempt ?? 1, b.attempt ?? 1);
+    cmp((a.id ?? a.runId) as number, (b.id ?? b.runId) as number) || cmp(a.attempt ?? 1, b.attempt ?? 1);
 }
 
 // Newest candidate by deterministic argmax, plus an `ambiguous` flag set
 // when any same-rank competitor is a different run whose order vs the top
 // cannot be proven. `ambiguous` never permits a success decision.
-function pickNewest(candidates) {
+function pickNewest(candidates: Candidate[]) {
   const list = candidates.filter((c) => c?.run != null);
   if (list.length === 0) return null;
   const sorted = [...list].sort((x, y) => compareSortKey(y.run, x.run));
@@ -436,8 +516,8 @@ function pickNewest(candidates) {
 // Merge per-run latest-attempt records by run id: for each id keep the
 // record with the highest attempt; for equal attempts prefer `preferred`
 // (the incoming event — authoritative for the attempt it reports).
-function mergeRunRecords(records, preferred = null) {
-  const byId = new Map();
+function mergeRunRecords(records: (FullRun | null | undefined)[], preferred?: FullRun | null) {
+  const byId = new Map<number, FullRun>();
   for (const r of records) {
     if (r == null) continue;
     const cur = byId.get(r.id);
@@ -452,8 +532,8 @@ function mergeRunRecords(records, preferred = null) {
 // whose `failure` is the newest wholesale (never field-wise mixed), take
 // the newest `latest` the same way, and union histories by
 // (kind, runId, attempt) sorted by `at`, capped.
-export function mergeMarkerStates(states) {
-  const normalized = states.map((s) => normalizeState(s)).filter(Boolean);
+export function mergeMarkerStates(states: CurrentState[]) {
+  const normalized = states.map((s) => normalizeState(s)).filter((s) => s != null);
   if (normalized.length === 0) return null;
   const newestFailure = normalized
     .map((s) => s.failure)
@@ -473,19 +553,19 @@ export function mergeMarkerStates(states) {
     })
     .sort((a, b) => compareInstants(a.at, b.at))
     .slice(-HISTORY_LIMIT);
-  return { ...owner, latest: newestLatest, history };
+  return { ...owner!, latest: newestLatest, history };
 }
 
 // ------------------------------------------------------------ body -------
 
-function jobRows(jobs) {
+function jobRows(jobs?: Job[]) {
   if (!Array.isArray(jobs) || jobs.length === 0) return ["(no job data)"];
   return jobs.map(
     (j) => `| ${sanitizeText(j.name) || "?"} | ${sanitizeConclusion(j.conclusion)} |`,
   );
 }
 
-function historyRows(history) {
+function historyRows(history?: HistoryEntry[]) {
   return (history ?? []).map(
     (h) =>
       `| ${h.runId}a${h.attempt ?? 1} | \`${sanitizeSha(h.sha) ?? "?"}\` | ${sanitizeConclusion(h.conclusion)} | ${sanitizeText(h.kind)} | ${sanitizeIso(h.at) ?? "?"} |`,
@@ -494,8 +574,8 @@ function historyRows(history) {
 
 // Human-readable body. Everything dynamic is sanitized before it lands —
 // the marker line carries the machine state and stays decoration-free.
-export function renderBody(scope, state) {
-  const f = state.failure;
+export function renderBody(scope: TrackerScope, state: State) {
+  const f = state.failure!;
   const lines = [
     renderMarker(scope, state),
     "",
@@ -554,12 +634,12 @@ export function renderBody(scope, state) {
 
 // --------------------------------------------------------------- plan ----
 
-function historyPush(state, entry) {
-  const history = [...(state?.history ?? []), entry];
+function historyPush(state: State | HistoryEntry[] | null | undefined, entry: HistoryEntry) {
+  const history = [...(Array.isArray(state) ? [] : state?.history ?? []), entry];
   return history.slice(-HISTORY_LIMIT);
 }
 
-function runHistoryEntry(kind, run, src) {
+function runHistoryEntry(kind: string, run: AnyRun, src?: string) {
   return {
     kind,
     runId: run.id,
@@ -572,7 +652,7 @@ function runHistoryEntry(kind, run, src) {
   };
 }
 
-function failureFrom(run, jobs, firstSha, firstAt) {
+function failureFrom(run: AnyRun, jobs: Job[] | null, firstSha?: string | null, firstAt?: string | null) {
   return {
     sha: run.sha,
     runId: run.id,
@@ -587,7 +667,7 @@ function failureFrom(run, jobs, firstSha, firstAt) {
   };
 }
 
-function baseState(run, jobs, note = null) {
+function baseState(run: AnyRun, jobs: Job[] | null, note: string | null = null) {
   return {
     latest: refOf(run),
     failure: failureFrom(run, jobs),
@@ -615,7 +695,6 @@ function baseState(run, jobs, note = null) {
 //                     incomplete, so neither close nor resolved-suppression
 //                     is allowed
 export function plan({
-  classified,
   canonical,
   duplicates = [],
   mergedState = null,
@@ -627,8 +706,13 @@ export function plan({
   jobs = null,
   evidencePending = false,
   evidenceUnknown = false,
-}) {
-  const actions = [];
+}: {
+  classified?: Classification; canonical: Managed | null; duplicates?: Managed[]; mergedState?: CurrentState | null;
+  newest?: Newest | null; newestFailure?: Newest | null; coveringSuccess?: Newest | null;
+  coverage?: Coverage | null; mainCoverage?: Coverage | null; jobs?: Job[] | null;
+  evidencePending?: boolean; evidenceUnknown?: boolean;
+}): Action[] {
+  const actions: Action[] = [];
   const stored = mergedState ?? canonical?.marker?.state ?? null;
   // Coverage resolves a failure only when the evidence is complete — an
   // unclassifiable history record could hide a newer failure.
@@ -646,18 +730,18 @@ export function plan({
     canonical.marker != null &&
     JSON.stringify(canonical.marker.state) !== JSON.stringify(mergedState);
   const dupActions = duplicates.map((d) => ({
-    type: "close-duplicate",
+    type: "close-duplicate" as const,
     issue: d.number,
     canonical: canonical?.number ?? null,
   }));
 
-  const pushDecision = (decision) => {
+  const pushDecision = (decision: Action) => {
     // merge-state is skipped when the decision itself updates the canonical
     // issue — that update already carries the merged/newest state.
     const decisionUpdatesCanonical =
       decision.type === "update" && decision.issue === canonical?.number;
     if (stateChanged && !decisionUpdatesCanonical) {
-      actions.push({ type: "merge-state", issue: canonical.number, state: mergedState });
+      actions.push({ type: "merge-state", issue: canonical!.number, state: mergedState! });
     }
     actions.push(...dupActions, decision);
     return actions;
@@ -850,8 +934,8 @@ export function plan({
 
 // --------------------------------------------------------------- apply ---
 
-async function applyActions(actions, scope, client) {
-  const applied = [];
+async function applyActions<Attempt>(actions: Action[], scope: TrackerScope, client: TrackerClient<Attempt>) {
+  const applied: Action[] = [];
   for (const a of actions) {
     if (a.type === "noop") {
       applied.push({ ...a });
@@ -899,7 +983,7 @@ async function applyActions(actions, scope, client) {
       applied.push({ ...a });
       continue;
     }
-    throw new Error(`unknown action type ${a.type}`);
+    throw new Error(`unknown action type ${(a as { type: string }).type}`);
   }
   return applied;
 }
@@ -913,8 +997,10 @@ async function applyActions(actions, scope, client) {
 // the tracker job must fail and stay diagnosable rather than swallow a
 // permission or outage problem, and incomplete evidence must never produce
 // a close or a silent success.
-export async function run({ payload, client, scope, proof, reconcile = false, dryRun = true }) {
-  scope = createTrackerScope(scope);
+export async function run<Attempt>({ payload, client, scope: inputScope, proof, reconcile = false, dryRun = true }: {
+  payload?: unknown; client: TrackerClient<Attempt>; scope: ScopeInput; proof: TrackerProof<Attempt>; reconcile?: boolean; dryRun?: boolean;
+}): Promise<TrackerResult> {
+  const scope = createTrackerScope(inputScope);
   if (!proof || typeof proof.assess !== "function" || proof.profile?.workflowFile !== scope.workflowFile)
     throw new Error("an explicit proof policy for the same workflow file is required");
   if (typeof dryRun !== "boolean" || typeof reconcile !== "boolean") throw new Error("invalid tracker mode");
@@ -932,8 +1018,8 @@ export async function run({ payload, client, scope, proof, reconcile = false, dr
   if (!reconcile && (payload == null || typeof payload !== "object" || Array.isArray(payload))) {
     throw new Error("event mode requires a JSON object event payload");
   }
-  const classified = reconcile ? { kind: "reconcile" } : classifyRun(payload, scope);
-  const result = {
+  const classified: Classification = reconcile ? { kind: "reconcile" } : classifyRun(payload, scope);
+  const result: TrackerResult = {
     scope,
     dryRun,
     mode: reconcile ? "reconcile" : "event",
@@ -951,12 +1037,13 @@ export async function run({ payload, client, scope, proof, reconcile = false, dr
   }
 
   const listed = await client.listOpenIssues(scope.label);
-  const managed = [];
+  const managed: Managed[] = [];
   for (const issue of listed ?? []) {
-    if (issue?.pull_request != null || sanitizeRunId(issue?.number) == null) continue;
+    const number = sanitizeRunId(issue?.number);
+    if (issue?.pull_request != null || number == null) continue;
     const marker = parseMarker(issue?.body ?? "");
     if (marker != null && scopeMatches(marker.scope, scope)) {
-      managed.push({ number: issue.number, marker });
+      managed.push({ number, marker });
     }
   }
   managed.sort((a, b) => a.number - b.number);
@@ -1003,7 +1090,7 @@ export async function run({ payload, client, scope, proof, reconcile = false, dr
   // when the real record for that run id is absent — the authoritative
   // record carries the actual conclusion, so it always outranks the marker
   // ref for the same run.
-  const toCand = (run, src) =>
+  const toCand = (run: FullRun | undefined, src: string): Candidate | null =>
     run == null
       ? null
       : { kind: run.pending ? "pending" : kindOfConclusion(run.conclusion), run: { ...run, src } };
@@ -1019,7 +1106,7 @@ export async function run({ payload, client, scope, proof, reconcile = false, dr
     historyRuns.some(
       (r) => r.id === mergedState.latest.runId && (r.attempt ?? 1) >= (mergedState.latest.attempt ?? 1),
     );
-  const storedCandidates = [];
+  const storedCandidates: Candidate[] = [];
   if (mergedState != null) {
     if (!latestIsCovered) {
       storedCandidates.push({
@@ -1039,29 +1126,32 @@ export async function run({ payload, client, scope, proof, reconcile = false, dr
     ...historyRuns.map((r) => toCand(r, "history")),
     ...storedCandidates,
     ...unknownEvidence,
-  ].filter(Boolean);
-  const fullCiProofs = new Map();
-  const proofKey = (r) => r.id + ":" + r.attempt;
-  const compared = new Map();
-  const compareCoverage = async (base, head) => {
+  ].filter((c): c is Candidate => c != null);
+  const fullCiProofs = new Map<string, Verification>();
+  const proofKey = (r: AnyRun) => r.id + ":" + r.attempt;
+  const compared = new Map<string, Coverage>();
+  const compareCoverage = async (base: string, head: string): Promise<Coverage> => {
     const key = base + ":" + head;
     if (!compared.has(key)) compared.set(key, await client.compareCommits(base, head));
-    return compared.get(key);
+    return compared.get(key)!;
   };
   const storedFailure = mergedState?.failure;
-  const needsProof = (c) => c != null && c.run.src !== "marker" &&
+  const needsProof = (c: Newest | Candidate | null) => c != null && c.run.src !== "marker" &&
     ["success", "failure"].includes(c.kind) && c.run.conclusion === c.kind &&
     !fullCiProofs.has(proofKey(c.run)) &&
-    !(c.kind === "failure" && storedFailure?.runId === c.run.id &&
+    !(c.kind === "failure" && storedFailure != null && storedFailure.runId === c.run.id &&
       (storedFailure.attempt ?? 1) === c.run.attempt && storedFailure.sha === c.run.sha);
   // Inspect decisive records to a fixed point. A row disappearing after
   // classification (for example Mac-only) cannot expose an unchecked raw
   // failure to the planner. On budget exhaustion, write no issue action.
   {
-    const inspect = async (candidate) => {
+    const inspect = async (candidate: Candidate) => {
       const { id, attempt } = candidate.run;
       const key = proofKey(candidate.run);
-      const verification = proof.assess(candidate.run, await client.getFullCiAttempt(candidate.run));
+      // needsProof only selects completed, classified success/failure runs,
+      // whose branch, SHA, attempt, ID and event were checked at the boundary.
+      const run = candidate.run as AnyRun & ProofRun;
+      const verification = proof.assess(run, await client.getFullCiAttempt(run));
       fullCiProofs.set(key, verification);
       for (const c of evidence) {
         if (c.run.id !== id || c.run.attempt !== attempt || c.run.src === "marker") continue;
@@ -1080,7 +1170,7 @@ export async function run({ payload, client, scope, proof, reconcile = false, dr
     for (let decision = 0; decision < maxDecisions; decision++) {
       const current = pickNewest(evidence);
       if (needsProof(current)) {
-        await inspect(current);
+        await inspect(current!);
         continue;
       }
       const failure = pickNewest(evidence.filter((c) => c.kind === "failure"));
@@ -1092,7 +1182,7 @@ export async function run({ payload, client, scope, proof, reconcile = false, dr
         compareRunOrder(c.run, refOf(failure.run)) === "newer" &&
         !(current?.kind === "success" && current.ambiguous && c.run.id === current.run.id)));
       if (needsProof(laterSuccess)) {
-        await inspect(laterSuccess);
+        await inspect(laterSuccess!);
         continue;
       }
       if (!needsProof(failure)) {
@@ -1100,7 +1190,7 @@ export async function run({ payload, client, scope, proof, reconcile = false, dr
         break;
       }
       if (laterSuccess?.run.fullCiVerification === "verified" && unknownEvidence.length === 0) {
-        const ancestry = await compareCoverage(failure.run.sha, laterSuccess.run.sha);
+        const ancestry = await compareCoverage(failure.run.sha as string, laterSuccess.run.sha as string);
         if (ancestry === "identical" || ancestry === "ahead") {
           // The old planner only acts on the newest failure. Once that raw
           // failure is covered, older unchecked raw failures at that same
@@ -1163,7 +1253,7 @@ export async function run({ payload, client, scope, proof, reconcile = false, dr
       ),
     );
     if (coveringSuccess != null) {
-      coverage = await compareCoverage(newestFailure.run.sha, coveringSuccess.run.sha);
+      coverage = await compareCoverage(newestFailure.run.sha as string, coveringSuccess.run.sha as string);
     }
   }
   // resolved suppresses a create only when coverage is proven AND the
@@ -1195,7 +1285,7 @@ export async function run({ payload, client, scope, proof, reconcile = false, dr
     if (result.mainHead == null) {
       throw new Error("branch head unavailable — cannot prove branch-tip coverage for close");
     }
-    mainCoverage = await client.compareCommits(result.mainHead, newest.run.sha);
+    mainCoverage = await client.compareCommits(result.mainHead, newest.run.sha as string);
   }
 
   // Jobs are needed only when failure state will be written: a create on
@@ -1207,10 +1297,10 @@ export async function run({ payload, client, scope, proof, reconcile = false, dr
     (canonical == null
       ? !resolved
       : orderForState(newestFailure.run, stored?.failure) === "newer");
-  let jobs = null;
+  let jobs: Job[] | null = null;
   if (willWriteFailure) {
     const verification = fullCiProofs.get(proofKey(newestFailure.run));
-    jobs = (verification?.jobs?.length ? verification.jobs : await client.getRunJobs(newestFailure.run.id, newestFailure.run.attempt)).map((j) => ({
+    jobs = (verification?.jobs?.length ? verification.jobs : await client.getRunJobs(newestFailure.run.id as number, newestFailure.run.attempt as number)).map((j) => ({
       // sanitize at the input boundary: these values end up both in the
       // rendered table and inside the marker JSON state.
       name: sanitizeText(j?.name),
@@ -1247,16 +1337,18 @@ export async function run({ payload, client, scope, proof, reconcile = false, dr
 // Thin `gh api` wrapper — gh CLI is preinstalled on every GitHub-hosted
 // runner and authenticates via GH_TOKEN. JSONL outputs (`--paginate --jq`)
 // are parsed line-wise so pagination never needs JSON-array juggling.
-export function makeGhClient({ repo, proof, gh = "gh", execFile = execFileSync } = {}) {
+export function makeGhClient<Attempt>({ repo, proof, gh = "gh", execFile = execFileSync }: {
+  repo?: string; proof?: TrackerProof<Attempt>; gh?: string; execFile?: GhExecFile;
+} = {}): TrackerClient<Attempt> {
   assertRepo(repo);
   if (!proof || typeof proof.readAttempt !== "function") throw new Error("proof.readAttempt is required");
-  function api(args) {
+  function api(args: string[]) {
     return execFile(gh, ["api", ...args], { encoding: "utf8" });
   }
-  function apiJson(args) {
+  function apiJson<T>(args: string[]): T {
     return JSON.parse(api(args));
   }
-  function apiJsonLines(args) {
+  function apiJsonLines<T>(args: string[]): T[] {
     return api(args)
       .split("\n")
       .filter((l) => l.trim() !== "")
@@ -1273,7 +1365,7 @@ export function makeGhClient({ repo, proof, gh = "gh", execFile = execFileSync }
       api([`repos/${repo}/labels`, "-f", `name=${name}`, "-f", `color=${color}`]);
     },
     async listOpenIssues(label) {
-      return apiJsonLines([
+      return apiJsonLines<Issue>([
         `repos/${repo}/issues?labels=${encodeURIComponent(label)}&state=open&per_page=100`,
         "--paginate",
         "--jq",
@@ -1286,9 +1378,9 @@ export function makeGhClient({ repo, proof, gh = "gh", execFile = execFileSync }
       // run() re-checks repo, workflow, branch and event before use.
       if (workflowFile !== proof.profile?.workflowFile) throw new Error("history workflow differs from proof profile");
       const endpoint = `repos/${repo}/actions/workflows/${encodeURIComponent(workflowFile)}/runs`;
-      const read = (page, filtered) => {
+      const read = (page: number, filtered: boolean) => {
         const branchFilter = filtered ? `branch=${encodeURIComponent(branch)}&` : "";
-        const out = apiJson([`${endpoint}?${branchFilter}per_page=${HISTORY_PAGE_SIZE}&page=${page}`]);
+        const out = apiJson<{total_count: number; workflow_runs: RawRun[]}>([`${endpoint}?${branchFilter}per_page=${HISTORY_PAGE_SIZE}&page=${page}`]);
         if (!Number.isSafeInteger(out?.total_count) || out.total_count < 0 || !Array.isArray(out.workflow_runs)) {
           throw new Error(`run history page ${page} has invalid total_count or workflow_runs`);
         }
@@ -1304,7 +1396,7 @@ export function makeGhClient({ repo, proof, gh = "gh", execFile = execFileSync }
       if (total > HISTORY_PAGE_SIZE * MAX_HISTORY_PAGES) {
         throw new Error(`run history exceeded the safe ${HISTORY_PAGE_SIZE * MAX_HISTORY_PAGES}-run pagination limit; Issue changes held`);
       }
-      const runs = [];
+      const runs: RawRun[] = [];
       const seen = new Set();
       const pageCount = Math.max(1, Math.ceil(total / HISTORY_PAGE_SIZE));
       for (let page = 1; page <= pageCount; page++) {
@@ -1324,7 +1416,7 @@ export function makeGhClient({ repo, proof, gh = "gh", execFile = execFileSync }
         // Recheck the newest page so a moving head cannot silently cause
         // a missing run or a stale verdict during a multi-page scan.
         const head = read(1, filtered);
-        const fingerprint = (rows) => JSON.stringify(rows.map((row) => [row?.id,
+        const fingerprint = (rows: RawRun[]) => JSON.stringify(rows.map((row) => [row?.id,
           row?.updated_at, row?.run_attempt, row?.status, row?.conclusion,
           row?.head_sha, row?.head_branch, row?.head_repository?.full_name,
           row?.repository?.full_name, row?.path, row?.name, row?.event]));
@@ -1342,7 +1434,7 @@ export function makeGhClient({ repo, proof, gh = "gh", execFile = execFileSync }
     },
     async getRunJobs(runId, attempt) {
       if (sanitizeRunId(runId) == null || sanitizeRunId(attempt) == null) throw new Error("run ID and attempt are required");
-      return apiJsonLines([
+      return apiJsonLines<Job>([
         `repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`,
         "--paginate",
         "--jq",
@@ -1350,7 +1442,7 @@ export function makeGhClient({ repo, proof, gh = "gh", execFile = execFileSync }
       ]);
     },
     async compareCommits(base, head) {
-      const out = apiJson([`repos/${repo}/compare/${base}...${head}`, "--jq", "{status: .status}"]);
+      const out = apiJson<{status: Coverage}>([`repos/${repo}/compare/${base}...${head}`, "--jq", "{status: .status}"]);
       const status = out?.status;
       if (!["identical", "ahead", "behind", "diverged"].includes(status)) {
         throw new Error(`compare returned unexpected status: ${status}`);
@@ -1358,13 +1450,13 @@ export function makeGhClient({ repo, proof, gh = "gh", execFile = execFileSync }
       return status;
     },
     async getBranchHead(branch) {
-      const out = apiJson([`repos/${repo}/branches/${encodeURIComponent(branch)}`]);
+      const out = apiJson<{commit?: {sha?: unknown}}>([`repos/${repo}/branches/${encodeURIComponent(branch)}`]);
       return { sha: out?.commit?.sha ?? null };
     },
     async createIssue({ title, body, labels }) {
       const args = [`repos/${repo}/issues`, "-f", `title=${title}`, "-f", `body=${body}`];
       for (const l of labels) args.push("-f", `labels[]=${l}`);
-      return apiJson(args);
+      return apiJson<Issue>(args);
     },
     async updateIssue(number, { title, body }) {
       return apiJson([
@@ -1388,7 +1480,7 @@ export function makeGhClient({ repo, proof, gh = "gh", execFile = execFileSync }
 
 // ---------------------------------------------------------------- main ---
 
-export function summaryLines(result) {
+export function summaryLines(result: TrackerResult) {
   const c = result.classified;
   const e = result.effective;
   const lines = [

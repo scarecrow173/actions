@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createGitHubClient, decide, execute, markdownSummary } from "../lib/daily.mjs";
+import { createGitHubClient, decide, execute, markdownSummary } from "../.test-build/daily.js";
 
 const sha = "a".repeat(40), otherSha = "b".repeat(40);
 const repo = "sample/work", workflow = "verification.yaml", branch = "release/active";

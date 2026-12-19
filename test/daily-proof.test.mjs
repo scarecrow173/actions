@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createGitHubClient, execute } from "../lib/daily.mjs";
-import { createProof } from "../lib/proof.mjs";
+import { createGitHubClient, execute } from "../.test-build/daily.js";
+import { createProof } from "../.test-build/proof.js";
 
 test("production REST reader and proof compose over a partial rerun", async () => {
   const proof = createProof({ workflowFile: "verify.yaml", checkoutStep: "Check SHA", requiredJobs: ["linux", "windows"] });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createProof, validateProofProfile } from "../lib/proof.mjs";
+import { createProof, validateProofProfile } from "../.test-build/proof.js";
 
 const config = {
   workflowFile: "verify-special.yml",
@@ -197,4 +197,3 @@ test("cannot smuggle job exceptions or exempt every mandatory checkout guard", (
     ["a", "b", "c"].map((job) => ({ job, kind: "status-only" })),
   ]) assert.throws(() => createProof({ ...raw, jobEvidence }), TypeError);
 });
-

@@ -1,39 +1,69 @@
 // Source lineage: Ruviform ci/provenance/full-ci.mjs, commit 05de5bafc822771cefcf24bf6d38685c8fa4ae57.
 // Repository-specific policy is supplied by the caller as data.
+export type ProofRun = {
+  id: number;
+  attempt: number;
+  sha: string;
+  branch: string;
+  conclusion: string;
+  event?: string | null;
+};
+
+type ProofStep = { name?: string; status?: string; conclusion?: string | null; number?: number } | null;
+export type ProofJob = {
+  id: number;
+  run_id: number;
+  run_attempt: number;
+  head_sha: string;
+  name: string;
+  status: string;
+  conclusion: string;
+  steps: ProofStep[];
+};
+
+export type ProofOutcome = "verified" | "failure" | "optional-not-run" | "unverified";
+type Evidence = Readonly<{ job: string; kind: "status-only" }> |
+  Readonly<{ job: string; kind: "not-run-marker"; step: string }>;
+type RequestPage = (path: string) => unknown;
+
+export type VerificationProfile = ReturnType<typeof validateProofProfile>;
+export type Proof = ReturnType<typeof createProof>;
+
 const SHA_RE = /^[0-9a-f]{40}$/;
 const WORKFLOW_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}\.ya?ml$/;
 const REPO_RE = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,99}\/[a-zA-Z0-9_.-]{1,100}$/;
 const OPTIONAL_NOT_RUN = new Set(["cancelled", "abandoned", "skipped"]);
 const NEGATIVE = new Set(["failure", "skipped", "cancelled", "abandoned", "timed_out", "startup_failure"]);
 const STEP_FAILURE = new Set(["failure", "timed_out", "startup_failure"]);
-const FIELDS = new Set(["workflowFile", "checkoutStep", "requiredJobs", "optionalJobs", "optionalNotRunConclusions", "legacySummaryJobs", "jobEvidence"]);
+const FIELDS = new Set<PropertyKey>(["workflowFile", "checkoutStep", "requiredJobs", "optionalJobs", "optionalNotRunConclusions", "legacySummaryJobs", "jobEvidence"]);
 const PER_PAGE = 100;
 const MAX_PAGES = 10;
 
-function validText(value) {
+function validText(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 250 &&
     value.trim() === value && !/[\u0000-\u001f\u007f]/.test(value);
 }
 
-function textArray(value, name, { nonempty = false } = {}) {
+function textArray(value: unknown, name: string, { nonempty = false } = {}) {
   if (!Array.isArray(value) || (nonempty && !value.length) || value.length > 250 ||
       Array.from(value).some((item) => !validText(item)) || new Set(value).size !== value.length) {
     throw new TypeError(name + " must be a bounded array of distinct nonempty strings");
   }
-  return Object.freeze([...value]);
+  return Object.freeze([...value] as string[]);
 }
 
-export function validateProofProfile(raw) {
+export function validateProofProfile(raw: unknown) {
   if (raw == null || (Object.getPrototypeOf(raw) !== Object.prototype && Object.getPrototypeOf(raw) !== null) ||
       Reflect.ownKeys(raw).some((key) => !FIELDS.has(key))) throw new TypeError("Invalid proof profile fields");
-  if (typeof raw.workflowFile !== "string" || !WORKFLOW_RE.test(raw.workflowFile)) {
+  const input = raw as Record<string, unknown>;
+  if (typeof input.workflowFile !== "string" || !WORKFLOW_RE.test(input.workflowFile)) {
     throw new TypeError("workflowFile must name one YAML file in .github/workflows");
   }
-  if (!validText(raw.checkoutStep)) throw new TypeError("checkoutStep must be the exact job step name");
-  const requiredJobs = textArray(raw.requiredJobs, "requiredJobs", { nonempty: true });
-  const optionalJobs = textArray(raw.optionalJobs ?? [], "optionalJobs");
-  const legacySummaryJobs = textArray(raw.legacySummaryJobs ?? [], "legacySummaryJobs");
-  const optionalNotRunConclusions = textArray(raw.optionalNotRunConclusions ?? [], "optionalNotRunConclusions");
+  if (!validText(input.checkoutStep)) throw new TypeError("checkoutStep must be the exact job step name");
+  const requiredJobs = textArray(input.requiredJobs, "requiredJobs", { nonempty: true });
+  const optionalJobs = textArray(input.optionalJobs ?? [], "optionalJobs");
+  const legacySummaryJobs = textArray(input.legacySummaryJobs ?? [], "legacySummaryJobs");
+  const optionalNotRunConclusions = textArray(input.optionalNotRunConclusions ?? [], "optionalNotRunConclusions");
   if (new Set([...requiredJobs, ...optionalJobs, ...legacySummaryJobs]).size !==
       requiredJobs.length + optionalJobs.length + legacySummaryJobs.length) {
     throw new TypeError("required, optional, and legacy job names must be disjoint");
@@ -42,46 +72,49 @@ export function validateProofProfile(raw) {
       (optionalNotRunConclusions.length && !optionalJobs.length)) {
     throw new TypeError("only an explicitly optional job can have a permitted not-run conclusion");
   }
-  const rawEvidence = raw.jobEvidence ?? [];
+  const rawEvidence = input.jobEvidence ?? [];
   if (!Array.isArray(rawEvidence) || rawEvidence.length >= requiredJobs.length) {
     throw new TypeError("at least one mandatory job must retain a checkout guard");
   }
-  const exceptions = new Set();
-  const jobEvidence = Object.freeze(Array.from(rawEvidence, (item) => {
+  const exceptions = new Set<string>();
+  const jobEvidence = Object.freeze(Array.from<unknown, Evidence>(rawEvidence, (candidate) => {
+    const item = candidate as Record<string, unknown> | null | undefined;
     const fields = item?.kind === "not-run-marker" ? ["job", "kind", "step"] : ["job", "kind"];
     if (item == null || (Object.getPrototypeOf(item) !== Object.prototype && Object.getPrototypeOf(item) !== null) ||
         Reflect.ownKeys(item).length !== fields.length || fields.some((field) => !Object.hasOwn(item, field)) ||
-        !requiredJobs.includes(item.job) || exceptions.has(item.job) ||
-        !["status-only", "not-run-marker"].includes(item.kind) ||
-        (item.kind === "not-run-marker" && (!validText(item.step) || item.step === raw.checkoutStep))) {
+        (typeof item.job !== "string" || !requiredJobs.includes(item.job)) || exceptions.has(item.job) ||
+        (item.kind !== "status-only" && item.kind !== "not-run-marker") ||
+        (item.kind === "not-run-marker" && (!validText(item.step) || item.step === input.checkoutStep))) {
       throw new TypeError("invalid, ambiguous, or undeclared per-job evidence policy");
     }
     exceptions.add(item.job);
-    return Object.freeze(item.kind === "not-run-marker" ? { job: item.job, kind: item.kind, step: item.step } :
+    return Object.freeze(item.kind === "not-run-marker" ? { job: item.job, kind: item.kind, step: item.step as string } :
       { job: item.job, kind: item.kind });
   }));
-  return Object.freeze({ workflowFile: raw.workflowFile, checkoutStep: raw.checkoutStep, requiredJobs,
+  return Object.freeze({ workflowFile: input.workflowFile, checkoutStep: input.checkoutStep, requiredJobs,
     optionalJobs, optionalNotRunConclusions, legacySummaryJobs, jobEvidence });
 }
 
-const validId = (value) => Number.isSafeInteger(value) && value > 0;
-const validRun = (run) => validId(run?.id) && validId(run.attempt) &&
+const validId = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
+const validRun = (run: ProofRun) => validId(run?.id) && validId(run.attempt) &&
   typeof run.sha === "string" && SHA_RE.test(run.sha) && validText(run.branch) && validText(run.conclusion);
-const actualStepFailure = (job) => job.steps.some((step) => STEP_FAILURE.has(step?.conclusion));
+// JSON step entries can be null or omit a conclusion; neither records a failure.
+const actualStepFailure = (job: ProofJob) => job.steps.some((step) =>
+  typeof step?.conclusion === "string" && STEP_FAILURE.has(step.conclusion));
 
-function sameJob(a, b) {
-  const steps = (job) => job.steps.map((s) => [s?.name, s?.status, s?.conclusion, s?.number]);
+function sameJob(a: ProofJob | undefined, b: ProofJob) {
+  const steps = (job: ProofJob) => job.steps.map((s) => [s?.name, s?.status, s?.conclusion, s?.number]);
   return a != null && a.id === b.id && a.status === b.status && a.conclusion === b.conclusion &&
     JSON.stringify(steps(a)) === JSON.stringify(steps(b));
 }
 
-async function readJobs(requestPage, path) {
-  const rows = [];
-  const ids = new Set();
-  let total;
+async function readJobs(requestPage: RequestPage, path: string) {
+  const rows: ProofJob[] = [];
+  const ids = new Set<number>();
+  let total: number | undefined;
   for (let page = 1; page <= MAX_PAGES; page++) {
-    const response = await requestPage(path + (path.includes("?") ? "&" : "?") + "per_page=" + PER_PAGE + "&page=" + page);
-    if (!Array.isArray(response?.jobs) || !Number.isSafeInteger(response.total_count) ||
+    const response = await requestPage(path + (path.includes("?") ? "&" : "?") + "per_page=" + PER_PAGE + "&page=" + page) as { jobs?: unknown; total_count?: number } | null;
+    if (!Array.isArray(response?.jobs) || (typeof response.total_count !== "number" || !Number.isSafeInteger(response.total_count)) ||
         response.total_count < 0 || (total !== undefined && total !== response.total_count)) {
       throw new Error("CI Jobs API response malformed or changed while paginating");
     }
@@ -89,7 +122,7 @@ async function readJobs(requestPage, path) {
     if (response.jobs.length !== Math.min(PER_PAGE, total - rows.length) || rows.length > total) {
       throw new Error("CI Jobs API returned an incomplete page");
     }
-    for (const row of response.jobs) {
+    for (const row of response.jobs as ProofJob[]) {
       if (!validId(row?.id) || ids.has(row.id)) throw new Error("CI Jobs API job IDs are missing or duplicated");
       ids.add(row.id);
       rows.push(row);
@@ -99,7 +132,7 @@ async function readJobs(requestPage, path) {
   throw new Error("CI Jobs API exceeded the pagination bound");
 }
 
-function verifyScope(rows, run, exactAttempt) {
+function verifyScope(rows: ProofJob[], run: ProofRun, exactAttempt: boolean) {
   if (!Array.isArray(rows) || !rows.length) throw new Error("CI attempt has no visible jobs");
   const keys = new Set();
   const ids = new Set();
@@ -117,17 +150,17 @@ function verifyScope(rows, run, exactAttempt) {
   if (!rows.some((job) => job.run_attempt === run.attempt)) throw new Error("CI evidence lacks the current attempt");
 }
 
-export function createProof(raw) {
+export function createProof(raw: unknown) {
   const profile = validateProofProfile(raw);
   const names = [...profile.requiredJobs, ...profile.optionalJobs];
   const known = new Set(names);
   const optional = new Set(profile.optionalJobs);
   const policies = new Map(profile.jobEvidence.map((item) => [item.job, item]));
   const legacySummary = new Set(profile.legacySummaryJobs);
-  const isOptionalNotRun = (job) => optional.has(job.name) && profile.optionalNotRunConclusions.includes(job.conclusion);
+  const isOptionalNotRun = (job: ProofJob) => optional.has(job.name) && profile.optionalNotRunConclusions.includes(job.conclusion);
   const expectedPath = ".github/workflows/" + profile.workflowFile;
 
-  async function readAttempt(requestPage, repo, run) {
+  async function readAttempt(requestPage: RequestPage, repo: string, run: ProofRun) {
     if (!validRun(run) || typeof repo !== "string" || !REPO_RE.test(repo) || repo.endsWith("/.") || repo.endsWith("/..")) {
       throw new Error("CI run or repository has no usable identity");
     }
@@ -144,7 +177,11 @@ export function createProof(raw) {
       }
       rows = all;
     }
-    const current = await requestPage(path);
+    const current = await requestPage(path) as {
+      id?: number; run_attempt?: number; status?: string; head_sha?: string;
+      conclusion?: string | null; head_repository?: { full_name?: string } | null;
+      head_branch?: string; event?: string; path?: string;
+    } | null;
     if (current?.id !== run.id || current.run_attempt !== run.attempt || current.status !== "completed" ||
         current.head_sha !== run.sha || current.conclusion !== run.conclusion ||
         current.head_repository?.full_name !== repo || current.head_branch !== run.branch ||
@@ -155,21 +192,22 @@ export function createProof(raw) {
     return rows;
   }
 
-  function assess(run, rows) {
-    const notRun = [];
-    const declaredNotRun = [];
-    if (!validRun(run)) return { outcome: "unverified", reasons: ["invalid CI run identity"], notRun, declaredNotRun, jobs: [] };
+  function assess(run: ProofRun, rows: ProofJob[]) {
+    const notRun: string[] = [];
+    const declaredNotRun: string[] = [];
+    if (!validRun(run)) return { outcome: "unverified" as const, reasons: ["invalid CI run identity"], notRun, declaredNotRun, jobs: [] };
     try {
       verifyScope(rows, run, false);
     } catch (error) {
-      return { outcome: "unverified", reasons: [error.message], notRun, jobs: [] };
+      return { outcome: "unverified" as const, reasons: [error instanceof Error ? error.message : String(error)], notRun, jobs: [] };
     }
-    const latest = new Map();
+    const latest = new Map<string, ProofJob>();
     for (const job of rows) {
-      if (!latest.has(job.name) || job.run_attempt > latest.get(job.name).run_attempt) latest.set(job.name, job);
+      const previous = latest.get(job.name);
+      if (!previous || job.run_attempt > previous.run_attempt) latest.set(job.name, job);
     }
     const jobs = [...latest.values()];
-    const verdict = (outcome, reasons = []) => ({ outcome, reasons, notRun, declaredNotRun, jobs });
+    const verdict = (outcome: ProofOutcome, reasons: string[] = []) => ({ outcome, reasons, notRun, declaredNotRun, jobs });
     const directFailures = jobs.filter((job) => known.has(job.name) &&
       (actualStepFailure(job) || (!isOptionalNotRun(job) && NEGATIVE.has(job.conclusion))))
       .map((job) => job.name + ": " + (actualStepFailure(job) ? "step failure" : job.conclusion));
@@ -204,9 +242,9 @@ export function createProof(raw) {
       }
       const policy = policies.get(name);
       if (policy?.kind === "status-only") continue;
-      const marker = policy?.step ?? profile.checkoutStep;
+      const marker = policy?.kind === "not-run-marker" ? policy.step : profile.checkoutStep;
       const steps = job.steps.filter((step) => step?.name === marker);
-      if (steps.length !== 1 || steps[0].status !== "completed" || steps[0].conclusion !== "success") {
+      if (steps.length !== 1 || steps[0]?.status !== "completed" || steps[0]?.conclusion !== "success") {
         reasons.push(name + (policy ? ": explicit NotRun marker missing" : ": successful checkout proof missing"));
       } else if (policy) {
         declaredNotRun.push(name);

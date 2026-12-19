@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -46,7 +46,20 @@ case "$*" in
 esac
 `);
   chmodSync(gh,0o700);
-  const call=(kind)=>spawnSync(process.execPath,["--import",recorder,join(root,"actions",kind,"index.mjs")],{env,encoding:"utf8"});
+  const call=(kind)=>{
+    const original=join(root,"actions",kind);
+    const manifest=readFileSync(join(original,"action.yml"),"utf8");
+    assert.match(manifest,/^  using: node24$/m);
+    const main=manifest.match(/^  main: (dist\/index\.mjs)$/m)?.[1];
+    assert.ok(main,"published action must specify its distributable bundle");
+    // Run a copy of exactly the distribution file; no lib/, src/, or
+    // development node_modules exist relative to the isolated entrypoint.
+    const distribution=join(dir,kind);
+    mkdirSync(join(distribution,"dist"),{recursive:true});
+    const publishedEntry=join(distribution,main);
+    copyFileSync(join(original,main),publishedEntry);
+    return spawnSync(process.execPath,["--import",recorder,publishedEntry],{cwd:distribution,env,encoding:"utf8"});
+  };
   return {env,call,log:()=>readFileSync(log,"utf8"),outputs:()=>readFileSync(output,"utf8"),summary:()=>readFileSync(summary,"utf8")};
 }
 test("new default branch and custom workflow: actual Daily action entry defaults to a read-only plan",t=>{

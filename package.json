@@ -6,6 +6,15 @@
     "node": ">=24"
   },
   "scripts": {
-    "test": "node --test"
+    "typecheck": "tsc -p tsconfig.json",
+    "build": "npm run typecheck && node scripts/build-actions.mjs",
+    "build:check": "node scripts/build-actions.mjs --check",
+    "build:test": "tsc -p tsconfig.test.json",
+    "test": "npm run build:test && npm run build:check && node --test"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3"
   }
 }
