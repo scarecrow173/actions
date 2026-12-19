@@ -23,12 +23,6 @@ importers:
 
   packages/core: {}
 
-  packages/daily:
-    dependencies:
-      '@scarecrow173/actions-core':
-        specifier: workspace:*
-        version: link:../core
-
   packages/track-ci:
     dependencies:
       '@scarecrow173/actions-core':

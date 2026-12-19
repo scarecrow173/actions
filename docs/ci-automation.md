@@ -38,26 +38,7 @@ In each job of the caller's `quality.yml`, check out the triggering commit, then
 
 Use `expected-required: 'true'` if your contract disallows manual runs without an expected SHA. By default the expected SHA must use lowercase hex. Enable `expected-case-insensitive` only if your existing contract permits it. On Windows the checkout action needs Git Bash.
 
-## Daily: one scheduler per repository
-
-The following is a job in a default-branch workflow with a `schedule` or `workflow_dispatch` trigger. Keep the scheduler and CI as separate runs; scheduler success is **not** proof that CI passed. Substitute a full SHA and your own policy for the examples.
-
-```yaml
-concurrency:
-  group: daily-ci-decision
-  cancel-in-progress: false
-jobs:
-  decide:
-    runs-on: ubuntu-latest
-    permissions: { contents: read, actions: read }
-    steps:
-      - uses: scarecrow173/actions/actions/daily@<REVIEWED_ACTIONS_SHA>
-        with:
-          profile: '{"workflowFile":"quality.yml","checkoutStep":"Verify build checkout","requiredJobs":["Build","Unit tests"]}'
-          dry-run: 'true'
-```
-
-The action resolves the default branch via GitHub rather than assuming its name. It validates the history for the target commit, so history for older commits does not consume its retry budget. To enable dispatch, use `actions: write` and `dry-run: 'false'`. The target workflow must declare a string `workflow_dispatch` input named `expected_sha` (override via `expected-sha-input`) and compare the supplied SHA in every proof-producing job. By default the automatic retry budget is two per commit.
+Scheduling and dispatching CI remain the responsibility of the caller repository. A successful scheduler run does not establish that the CI it triggered passed.
 
 ## Tracker: immediate and periodic entrypoints
 
@@ -85,7 +66,7 @@ jobs:
           dry-run: 'true'
 ```
 
-Set `dry-run: 'false'` and `issues: write` on **one** writer implementation only after comparing plans. `allowed-events` names the monitored CI's event types, not the tracker trigger. Both control actions supply `decision` and `report-path` outputs. The JSON report is temporary on the runner; upload it explicitly if you need longer retention. No extra deployment key, PAT, or repository-to-repository token is required. For large histories the tracker switches from a branch-filtered query to an unfiltered workflow history and checks branch identity locally; above its 3,000-run bound it deliberately stops without modifying issues. Use a scoped tracker or add tested incremental coverage before adopting beyond that bound, not an unverified partial-history fallback.
+Set `dry-run: 'false'` and `issues: write` on **one** writer implementation only after comparing plans. `allowed-events` names the monitored CI's event types, not the tracker trigger. The tracker supplies `decision` and `report-path` outputs. The JSON report is temporary on the runner; upload it explicitly if you need longer retention. No extra deployment key, PAT, or repository-to-repository token is required. For large histories the tracker switches from a branch-filtered query to an unfiltered workflow history and checks branch identity locally; above its 3,000-run bound it deliberately stops without modifying issues. Use a scoped tracker or add tested incremental coverage before adopting beyond that bound, not an unverified partial-history fallback.
 
 ## Adopt safely
 
