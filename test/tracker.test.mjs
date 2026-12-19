@@ -1793,3 +1793,93 @@ test("GitHub path @revision is allowed only on the same workflow path", () => {
   assert.equal(classifyRun(payload({ workflow_run: { path: other } }), scope).kind, "skip");
   assert.equal(classifyHistoryRecord(histRun(100, SHA_A, "failure", T1, { wfpath: other }), scope).disposition, "out");
 });
+
+test("cross-run order compares actual offset and fractional instants; invalid dates are ambiguous", () => {
+  const candidate = (updatedAt) => ({ id: 55, attempt: 1, updatedAt });
+  const reference = (updatedAt) => ({ runId: 56, attempt: 1, updatedAt });
+  assert.equal(compareRunOrder(candidate("2026-11-06T01:00:00+01:00"), reference("2026-11-06T00:00:00Z")), "ambiguous");
+  assert.equal(compareRunOrder(candidate("2026-11-06T01:00:00+02:00"), reference("2026-11-06T00:00:00Z")), "stale");
+  assert.equal(compareRunOrder(candidate("2026-11-05T23:00:00-0200"), reference("2026-11-06T00:00:00Z")), "newer");
+  assert.equal(compareRunOrder(candidate("2026-11-06T00:00:00.00100Z"), reference("2026-11-06T00:00:00.001Z")), "ambiguous");
+  assert.equal(compareRunOrder(candidate("2026-11-06T00:00:00.0010001Z"), reference("2026-11-06T00:00:00.001Z")), "newer");
+  assert.equal(compareRunOrder(candidate("2026-02-29T00:00:00Z"), reference("2026-02-28T00:00:00Z")), "ambiguous");
+  assert.equal(compareRunOrder(candidate("2026-11-06T00:00:00+24:00"), reference("2026-11-06T00:00:00Z")), "ambiguous");
+});
+
+test("a lexically later but chronologically older success cannot close a failure", async () => {
+  const failure = histRun(100, SHA_A, "failure", "2026-11-06T00:00:00Z");
+  const success = histRun(200, SHA_B, "success", "2026-11-06T01:00:00+02:00");
+  const client = mockClient({ history: [success, failure], issues: [managedIssue(42, failureState())] });
+  const result = await run({ reconcile: true, client, scope });
+  assert.equal(result.effective.kind, "failure");
+  assert.ok(!result.applied.some((a) => a.type === "close-recovered"));
+  assert.ok(!client.calls.some((c) => c.startsWith("closeIssue:")));
+});
+
+function historyTransport(computePage) {
+  const calls = [];
+  const client = makeGhClient({ repo: REPO, proof: proofFor(scope), execFile(file, args) {
+    assert.equal(file, "gh");
+    assert.equal(args[0], "api");
+    const endpoint = new URL(args[1], "https://api.github.com");
+    const params = endpoint.searchParams;
+    const query = {
+      page: Number(params.get("page")),
+      pageSize: Number(params.get("per_page")),
+      branch: params.get("branch"),
+    };
+    calls.push(query);
+    return JSON.stringify(computePage(query, calls.length));
+  } });
+  return { client, calls };
+}
+
+test("truncated authoritative history prevents even potential Issue recovery", async () => {
+  const transport = historyTransport(() => ({ total_count: 1, workflow_runs: [] }));
+  const client = mockClient({ issues: [managedIssue(42, failureState())] });
+  client.getRunHistory = transport.client.getRunHistory;
+  await assert.rejects(runTracker({
+    client, scope, proof: proofFor(scope), dryRun: false,
+    payload: payload({ workflow_run: { id: 300, conclusion: "success", head_sha: SHA_C, updated_at: T3 } }),
+  }), /incomplete/);
+  assert.deepEqual(client.calls, ["listOpenIssues"]);
+});
+
+test("transport rejects changed total, duplicate or invalid Run IDs, dropped and changing head pages", async () => {
+  const firstPage = Array.from({ length: 100 }, (_, i) => ({ id: i + 1 }));
+  const sample = [
+    [({ page }) => page === 1 ? { total_count: 101, workflow_runs: firstPage } :
+      { total_count: 100, workflow_runs: [] }, /incomplete/],
+    [({ page }) => ({ total_count: 101, workflow_runs: page === 1 ? firstPage : [{ id: 100 }] }), /duplicate/],
+    [() => ({ total_count: 1, workflow_runs: [{ id: 0 }] }), /missing/],
+    [() => ({ workflow_runs: [] }), /invalid total_count/],
+    [({ page }, call) => ({ total_count: 101, workflow_runs: page === 2 ? [{ id: 101 }] :
+      call === 3 ? [{ id: 1, run_attempt: 2 }, ...firstPage.slice(1)] : firstPage }), /head changed/],
+  ];
+  for (const [response, expected] of sample) {
+    const { client } = historyTransport(response);
+    await assert.rejects(client.getRunHistory(scope), expected);
+  }
+});
+
+test("1,000-result filtered history falls back to full workflow pagination and retains later pages", async () => {
+  const total = 1001;
+  const { client, calls } = historyTransport(({ page, pageSize, branch }) => {
+    const start = (page - 1) * pageSize;
+    const items = Math.min(pageSize, total - start);
+    return { total_count: branch != null ? 1_000 : total,
+      workflow_runs: Array.from({ length: items }, (_, i) => ({ id: start + i + 1 })) };
+  });
+  const rows = await client.getRunHistory(scope);
+  assert.equal(rows.length, total);
+  assert.equal(rows.at(-1).id, 1001);
+  assert.equal(calls.length, 13);
+  assert.equal(calls[0].branch, "main");
+  assert.ok(calls.slice(1).every(({ branch }) => branch === null));
+});
+
+test("large history holds at the explicit bound without reading unbounded pages", async () => {
+  const { client, calls } = historyTransport(() => ({ total_count: 3001, workflow_runs: [] }));
+  await assert.rejects(client.getRunHistory(scope), /3000-run pagination limit/);
+  assert.equal(calls.length, 2);
+});
