@@ -1,0 +1,286 @@
+{
+  "workflowFile": "ci.yml",
+  "checkoutStep": "Verify actual checkout SHA (v2)",
+  "requiredJobs": [
+    "expected-sha",
+    "hygiene",
+    "verify (ubuntu-latest)",
+    "verify (windows-latest)",
+    "verify (macos-latest)",
+    "ui-verify (ubuntu-latest)",
+    "ui-verify (windows-latest)",
+    "ui-verify (macos-latest)",
+    "gpui-verify (ubuntu-latest)",
+    "gpui-verify (windows-latest)",
+    "gpui-verify (macos-latest)",
+    "ruviform-access",
+    "gui-real"
+  ],
+  "jobEvidence": [
+    {
+      "job": "ruviform-access",
+      "kind": "status-only"
+    },
+    {
+      "job": "gui-real",
+      "kind": "not-run-marker",
+      "step": "Record real-GUI gate as not run"
+    }
+  ],
+  "generations": {
+    "observe": "all-attempts",
+    "signals": [
+      {
+        "id": "v2",
+        "kind": "step",
+        "name": "Verify actual checkout SHA (v2)"
+      },
+      {
+        "id": "v1",
+        "kind": "step",
+        "name": "Verify actual checkout SHA (v1)"
+      },
+      {
+        "id": "summary",
+        "kind": "job",
+        "name": "ci-summary"
+      }
+    ],
+    "conflicts": [
+      [
+        "v2",
+        "v1"
+      ],
+      [
+        "v2",
+        "summary"
+      ],
+      [
+        "v1",
+        "summary"
+      ]
+    ],
+    "eras": [
+      {
+        "id": "v2",
+        "anyOf": [
+          {
+            "allOf": [
+              "v2"
+            ]
+          }
+        ],
+        "requiredJobs": [
+          "expected-sha",
+          "hygiene",
+          "verify (ubuntu-latest)",
+          "verify (windows-latest)",
+          "verify (macos-latest)",
+          "ui-verify (ubuntu-latest)",
+          "ui-verify (windows-latest)",
+          "ui-verify (macos-latest)",
+          "gpui-verify (ubuntu-latest)",
+          "gpui-verify (windows-latest)",
+          "gpui-verify (macos-latest)",
+          "ruviform-access",
+          "gui-real"
+        ],
+        "markers": [
+          {
+            "job": "expected-sha",
+            "step": "Verify actual checkout SHA (v2)"
+          },
+          {
+            "job": "hygiene",
+            "step": "Verify actual checkout SHA (v2)"
+          },
+          {
+            "job": "verify (ubuntu-latest)",
+            "step": "Verify actual checkout SHA (v2)"
+          },
+          {
+            "job": "verify (windows-latest)",
+            "step": "Verify actual checkout SHA (v2)"
+          },
+          {
+            "job": "verify (macos-latest)",
+            "step": "Verify actual checkout SHA (v2)"
+          },
+          {
+            "job": "ui-verify (ubuntu-latest)",
+            "step": "Verify actual checkout SHA (v2)"
+          },
+          {
+            "job": "ui-verify (windows-latest)",
+            "step": "Verify actual checkout SHA (v2)"
+          },
+          {
+            "job": "ui-verify (macos-latest)",
+            "step": "Verify actual checkout SHA (v2)"
+          },
+          {
+            "job": "gpui-verify (ubuntu-latest)",
+            "step": "Verify actual checkout SHA (v2)"
+          },
+          {
+            "job": "gpui-verify (windows-latest)",
+            "step": "Verify actual checkout SHA (v2)"
+          },
+          {
+            "job": "gpui-verify (macos-latest)",
+            "step": "Verify actual checkout SHA (v2)"
+          },
+          {
+            "job": "gui-real",
+            "step": "Record real-GUI gate as not run"
+          }
+        ],
+        "stepFailures": [
+          "failure",
+          "timed_out",
+          "startup_failure"
+        ],
+        "proofOnNativeFailure": "failure"
+      },
+      {
+        "id": "v1",
+        "anyOf": [
+          {
+            "allOf": [
+              "v1"
+            ]
+          }
+        ],
+        "requiredJobs": [
+          "expected-sha",
+          "hygiene",
+          "verify (ubuntu-latest)",
+          "verify (windows-latest)",
+          "verify (macos-latest)",
+          "ui-verify (ubuntu-latest)",
+          "ui-verify (windows-latest)",
+          "ui-verify (macos-latest)",
+          "gpui-verify (ubuntu-latest)",
+          "gpui-verify (windows-latest)",
+          "gpui-verify (macos-latest)",
+          "ruviform-access",
+          "gui-real",
+          "summary"
+        ],
+        "markers": [
+          {
+            "job": "expected-sha",
+            "step": "Verify actual checkout SHA (v1)"
+          },
+          {
+            "job": "hygiene",
+            "step": "Verify actual checkout SHA (v1)"
+          },
+          {
+            "job": "verify (ubuntu-latest)",
+            "step": "Verify actual checkout SHA (v1)"
+          },
+          {
+            "job": "verify (windows-latest)",
+            "step": "Verify actual checkout SHA (v1)"
+          },
+          {
+            "job": "verify (macos-latest)",
+            "step": "Verify actual checkout SHA (v1)"
+          },
+          {
+            "job": "ui-verify (ubuntu-latest)",
+            "step": "Verify actual checkout SHA (v1)"
+          },
+          {
+            "job": "ui-verify (windows-latest)",
+            "step": "Verify actual checkout SHA (v1)"
+          },
+          {
+            "job": "ui-verify (macos-latest)",
+            "step": "Verify actual checkout SHA (v1)"
+          },
+          {
+            "job": "gpui-verify (ubuntu-latest)",
+            "step": "Verify actual checkout SHA (v1)"
+          },
+          {
+            "job": "gpui-verify (windows-latest)",
+            "step": "Verify actual checkout SHA (v1)"
+          },
+          {
+            "job": "gpui-verify (macos-latest)",
+            "step": "Verify actual checkout SHA (v1)"
+          },
+          {
+            "job": "gui-real",
+            "step": "Record real-GUI gate as not run"
+          }
+        ],
+        "stepFailures": [
+          "failure",
+          "timed_out",
+          "startup_failure"
+        ],
+        "proofOnNativeFailure": "failure"
+      },
+      {
+        "id": "v0",
+        "anyOf": [
+          {
+            "allOf": [
+              "summary"
+            ]
+          }
+        ],
+        "requiredJobs": [
+          "expected-sha",
+          "hygiene",
+          "verify (ubuntu-latest)",
+          "verify (windows-latest)",
+          "verify (macos-latest)",
+          "ui-verify (ubuntu-latest)",
+          "ui-verify (windows-latest)",
+          "ui-verify (macos-latest)",
+          "gpui-verify (ubuntu-latest)",
+          "gpui-verify (windows-latest)",
+          "gpui-verify (macos-latest)",
+          "ruviform-access",
+          "gui-real",
+          "summary",
+          "ci-summary"
+        ],
+        "markers": [
+          {
+            "job": "gui-real",
+            "step": "Record real-GUI gate as not run"
+          }
+        ],
+        "stepFailures": [
+          "failure",
+          "timed_out",
+          "startup_failure"
+        ],
+        "proofOnNativeFailure": "failure",
+        "cover": {
+          "markers": [
+            {
+              "job": "ci-summary",
+              "step": "Enforce fail-closed gate"
+            },
+            {
+              "job": "expected-sha",
+              "step": "Verify checked-out revision matches expected_sha"
+            }
+          ],
+          "stepFailures": [],
+          "nativeFailureJobNames": [],
+          "nativeFailureConclusions": []
+        }
+      }
+    ],
+    "mixed": "failure",
+    "unmarked": "failure",
+    "mixedHistory": "read-history-when-incomplete"
+  }
+}

@@ -1,0 +1,397 @@
+{
+  "workflowFile": "ci.yml",
+  "checkoutStep": "Verify actual checkout SHA (v2)",
+  "requiredJobs": [
+    "verify (ubuntu-latest)",
+    "verify (windows-latest)",
+    "verify-macos",
+    "rt-verify",
+    "gw10-verify (ubuntu-latest)",
+    "gw10-verify (windows-latest)",
+    "gw10-verify-macos",
+    "msrv-verify",
+    "ui-verify (ubuntu-latest)",
+    "ui-verify (windows-latest)",
+    "ui-verify-macos",
+    "dep-guard"
+  ],
+  "generations": {
+    "observe": "latest-per-job",
+    "signals": [
+      {
+        "id": "v2",
+        "kind": "step",
+        "name": "Verify actual checkout SHA (v2)"
+      },
+      {
+        "id": "v1",
+        "kind": "step",
+        "name": "Verify actual checkout SHA (v1)"
+      },
+      {
+        "id": "summary",
+        "kind": "job",
+        "name": "ci-summary"
+      },
+      {
+        "id": "evidence",
+        "kind": "job",
+        "name": "evidence"
+      }
+    ],
+    "conflicts": [
+      [
+        "v2",
+        "v1"
+      ],
+      [
+        "v2",
+        "summary"
+      ],
+      [
+        "v1",
+        "summary"
+      ],
+      [
+        "v2",
+        "evidence"
+      ]
+    ],
+    "eras": [
+      {
+        "id": "current",
+        "anyOf": [
+          {
+            "allOf": [
+              "v2"
+            ]
+          }
+        ],
+        "requiredJobs": [
+          "verify (ubuntu-latest)",
+          "verify (windows-latest)",
+          "verify-macos",
+          "rt-verify",
+          "gw10-verify (ubuntu-latest)",
+          "gw10-verify (windows-latest)",
+          "gw10-verify-macos",
+          "msrv-verify",
+          "ui-verify (ubuntu-latest)",
+          "ui-verify (windows-latest)",
+          "ui-verify-macos",
+          "dep-guard"
+        ],
+        "markers": [
+          {
+            "job": "verify (ubuntu-latest)",
+            "step": "Verify actual checkout SHA (v2)"
+          },
+          {
+            "job": "verify (windows-latest)",
+            "step": "Verify actual checkout SHA (v2)"
+          },
+          {
+            "job": "verify-macos",
+            "step": "Verify actual checkout SHA (v2)"
+          },
+          {
+            "job": "rt-verify",
+            "step": "Verify actual checkout SHA (v2)"
+          },
+          {
+            "job": "gw10-verify (ubuntu-latest)",
+            "step": "Verify actual checkout SHA (v2)"
+          },
+          {
+            "job": "gw10-verify (windows-latest)",
+            "step": "Verify actual checkout SHA (v2)"
+          },
+          {
+            "job": "gw10-verify-macos",
+            "step": "Verify actual checkout SHA (v2)"
+          },
+          {
+            "job": "msrv-verify",
+            "step": "Verify actual checkout SHA (v2)"
+          },
+          {
+            "job": "ui-verify (ubuntu-latest)",
+            "step": "Verify actual checkout SHA (v2)"
+          },
+          {
+            "job": "ui-verify (windows-latest)",
+            "step": "Verify actual checkout SHA (v2)"
+          },
+          {
+            "job": "ui-verify-macos",
+            "step": "Verify actual checkout SHA (v2)"
+          },
+          {
+            "job": "dep-guard",
+            "step": "Verify actual checkout SHA (v2)"
+          }
+        ],
+        "stepFailures": [
+          "failure",
+          "timed_out"
+        ],
+        "proofOnNativeFailure": "unverified"
+      },
+      {
+        "id": "summary",
+        "anyOf": [
+          {
+            "allOf": [
+              "summary"
+            ]
+          }
+        ],
+        "requiredJobs": [
+          "verify (ubuntu-latest)",
+          "verify (windows-latest)",
+          "verify-macos",
+          "rt-verify",
+          "gw10-verify (ubuntu-latest)",
+          "gw10-verify (windows-latest)",
+          "gw10-verify-macos",
+          "msrv-verify",
+          "ui-verify (ubuntu-latest)",
+          "ui-verify (windows-latest)",
+          "ui-verify-macos",
+          "dep-guard",
+          "evidence",
+          "ci-summary"
+        ],
+        "markers": [],
+        "stepFailures": [
+          "failure",
+          "timed_out"
+        ],
+        "proofOnNativeFailure": "unverified",
+        "coverOnly": true,
+        "cover": {
+          "markers": [],
+          "stepFailures": [
+            "failure",
+            "timed_out"
+          ],
+          "nativeFailureJobNames": [
+            "verify (ubuntu-latest)",
+            "verify (windows-latest)",
+            "verify-macos",
+            "rt-verify",
+            "gw10-verify (ubuntu-latest)",
+            "gw10-verify (windows-latest)",
+            "gw10-verify-macos",
+            "msrv-verify",
+            "ui-verify (ubuntu-latest)",
+            "ui-verify (windows-latest)",
+            "ui-verify-macos",
+            "dep-guard"
+          ],
+          "nativeFailureConclusions": [
+            "failure",
+            "skipped",
+            "cancelled",
+            "abandoned",
+            "timed_out",
+            "startup_failure",
+            "action_required"
+          ]
+        }
+      },
+      {
+        "id": "evidence",
+        "anyOf": [
+          {
+            "allOf": [
+              "v1"
+            ]
+          },
+          {
+            "allOf": [
+              "evidence"
+            ],
+            "jobNamesSubset": [
+              "verify (ubuntu-latest)",
+              "verify (windows-latest)",
+              "verify-macos",
+              "rt-verify",
+              "gw10-verify (ubuntu-latest)",
+              "gw10-verify (windows-latest)",
+              "gw10-verify-macos",
+              "msrv-verify",
+              "ui-verify (ubuntu-latest)",
+              "ui-verify (windows-latest)",
+              "ui-verify-macos",
+              "dep-guard",
+              "evidence"
+            ],
+            "minDistinctJobs": 2
+          }
+        ],
+        "requiredJobs": [
+          "verify (ubuntu-latest)",
+          "verify (windows-latest)",
+          "verify-macos",
+          "rt-verify",
+          "gw10-verify (ubuntu-latest)",
+          "gw10-verify (windows-latest)",
+          "gw10-verify-macos",
+          "msrv-verify",
+          "ui-verify (ubuntu-latest)",
+          "ui-verify (windows-latest)",
+          "ui-verify-macos",
+          "dep-guard",
+          "evidence"
+        ],
+        "markers": [
+          {
+            "job": "verify (ubuntu-latest)",
+            "step": "Verify actual checkout SHA (v1)"
+          },
+          {
+            "job": "verify (windows-latest)",
+            "step": "Verify actual checkout SHA (v1)"
+          },
+          {
+            "job": "verify-macos",
+            "step": "Verify actual checkout SHA (v1)"
+          },
+          {
+            "job": "rt-verify",
+            "step": "Verify actual checkout SHA (v1)"
+          },
+          {
+            "job": "gw10-verify (ubuntu-latest)",
+            "step": "Verify actual checkout SHA (v1)"
+          },
+          {
+            "job": "gw10-verify (windows-latest)",
+            "step": "Verify actual checkout SHA (v1)"
+          },
+          {
+            "job": "gw10-verify-macos",
+            "step": "Verify actual checkout SHA (v1)"
+          },
+          {
+            "job": "msrv-verify",
+            "step": "Verify actual checkout SHA (v1)"
+          },
+          {
+            "job": "ui-verify (ubuntu-latest)",
+            "step": "Verify actual checkout SHA (v1)"
+          },
+          {
+            "job": "ui-verify (windows-latest)",
+            "step": "Verify actual checkout SHA (v1)"
+          },
+          {
+            "job": "ui-verify-macos",
+            "step": "Verify actual checkout SHA (v1)"
+          },
+          {
+            "job": "dep-guard",
+            "step": "Verify actual checkout SHA (v1)"
+          },
+          {
+            "job": "evidence",
+            "step": "Verify actual checkout SHA (v1)"
+          }
+        ],
+        "stepFailures": [
+          "failure",
+          "timed_out"
+        ],
+        "proofOnNativeFailure": "unverified",
+        "coverOnly": true,
+        "cover": {
+          "markers": [
+            {
+              "job": "verify (ubuntu-latest)",
+              "step": "Verify actual checkout SHA (v1)"
+            },
+            {
+              "job": "verify (windows-latest)",
+              "step": "Verify actual checkout SHA (v1)"
+            },
+            {
+              "job": "verify-macos",
+              "step": "Verify actual checkout SHA (v1)"
+            },
+            {
+              "job": "rt-verify",
+              "step": "Verify actual checkout SHA (v1)"
+            },
+            {
+              "job": "gw10-verify (ubuntu-latest)",
+              "step": "Verify actual checkout SHA (v1)"
+            },
+            {
+              "job": "gw10-verify (windows-latest)",
+              "step": "Verify actual checkout SHA (v1)"
+            },
+            {
+              "job": "gw10-verify-macos",
+              "step": "Verify actual checkout SHA (v1)"
+            },
+            {
+              "job": "msrv-verify",
+              "step": "Verify actual checkout SHA (v1)"
+            },
+            {
+              "job": "ui-verify (ubuntu-latest)",
+              "step": "Verify actual checkout SHA (v1)"
+            },
+            {
+              "job": "ui-verify (windows-latest)",
+              "step": "Verify actual checkout SHA (v1)"
+            },
+            {
+              "job": "ui-verify-macos",
+              "step": "Verify actual checkout SHA (v1)"
+            },
+            {
+              "job": "dep-guard",
+              "step": "Verify actual checkout SHA (v1)"
+            },
+            {
+              "job": "evidence",
+              "step": "Verify actual checkout SHA (v1)"
+            }
+          ],
+          "stepFailures": [
+            "failure",
+            "timed_out"
+          ],
+          "nativeFailureJobNames": [
+            "verify (ubuntu-latest)",
+            "verify (windows-latest)",
+            "verify-macos",
+            "rt-verify",
+            "gw10-verify (ubuntu-latest)",
+            "gw10-verify (windows-latest)",
+            "gw10-verify-macos",
+            "msrv-verify",
+            "ui-verify (ubuntu-latest)",
+            "ui-verify (windows-latest)",
+            "ui-verify-macos",
+            "dep-guard"
+          ],
+          "nativeFailureConclusions": [
+            "failure",
+            "skipped",
+            "cancelled",
+            "abandoned",
+            "timed_out",
+            "startup_failure",
+            "action_required"
+          ]
+        }
+      }
+    ],
+    "mixed": "failure",
+    "unmarked": "current",
+    "mixedHistory": "always-read-history"
+  }
+}

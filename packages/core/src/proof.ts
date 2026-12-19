@@ -1,3 +1,5 @@
+import { selectGeneration } from "./proof-generations.ts";
+import { assessGenerationRows, validateGenerationProof } from "./proof-generation-verdict.ts";
 // Source lineage: Ruviform ci/provenance/full-ci.mjs, commit 05de5bafc822771cefcf24bf6d38685c8fa4ae57.
 // Repository-specific policy is supplied by the caller as data.
 export type ProofRun = {
@@ -35,7 +37,7 @@ const REPO_RE = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,99}\/[a-zA-Z0-9_.-]{1,100}$/;
 const OPTIONAL_NOT_RUN = new Set(["cancelled", "abandoned", "skipped"]);
 const NEGATIVE = new Set(["failure", "skipped", "cancelled", "abandoned", "timed_out", "startup_failure"]);
 const STEP_FAILURE = new Set(["failure", "timed_out", "startup_failure"]);
-const FIELDS = new Set<PropertyKey>(["workflowFile", "checkoutStep", "requiredJobs", "optionalJobs", "optionalNotRunConclusions", "legacySummaryJobs", "jobEvidence"]);
+const FIELDS = new Set<PropertyKey>(["workflowFile", "checkoutStep", "requiredJobs", "optionalJobs", "optionalNotRunConclusions", "legacySummaryJobs", "jobEvidence", "generations"]);
 const PER_PAGE = 100;
 const MAX_PAGES = 10;
 
@@ -91,7 +93,12 @@ export function validateProofProfile(raw: unknown) {
     return Object.freeze(item.kind === "not-run-marker" ? { job: item.job, kind: item.kind, step: item.step as string } :
       { job: item.job, kind: item.kind });
   }));
-  return Object.freeze({ workflowFile: input.workflowFile, checkoutStep: input.checkoutStep, requiredJobs,
+  if (input.generations !== undefined && (optionalJobs.length || legacySummaryJobs.length)) {
+    throw new TypeError("generation policy cannot be combined with legacy summary or optional job modes");
+  }
+  const generations = input.generations === undefined ? undefined :
+    validateGenerationProof(input.generations, requiredJobs, input.checkoutStep, jobEvidence);
+  return Object.freeze({ generations, workflowFile: input.workflowFile, checkoutStep: input.checkoutStep, requiredJobs,
     optionalJobs, optionalNotRunConclusions, legacySummaryJobs, jobEvidence });
 }
 
@@ -172,7 +179,11 @@ export function createProof(raw: unknown) {
     const exact = await readJobs(requestPage, path + "/attempts/" + run.attempt + "/jobs");
     verifyScope(exact, run, true);
     let rows = exact;
-    if (run.attempt > 1 && (exact.some(isOptionalNotRun) || names.some((name) => !exact.some((j) => j.name === name)))) {
+    const selection = profile.generations ? selectGeneration(profile.generations.generations, exact) : undefined;
+    const expected = selection?.kind === "selected" ? selection.era.requiredJobs : names;
+    const uncertain = selection?.kind === "unmarked" ||
+      (selection?.kind === "mixed" && profile.generations?.mixedHistory === "always-read-history");
+    if (run.attempt > 1 && (uncertain || exact.some(isOptionalNotRun) || expected.some((name) => !exact.some((j) => j.name === name)))) {
       const all = await readJobs(requestPage, path + "/jobs?filter=all");
       verifyScope(all, run, false);
       const current = new Map(all.filter((j) => j.run_attempt === run.attempt).map((j) => [j.name, j]));
@@ -196,14 +207,31 @@ export function createProof(raw: unknown) {
     return rows;
   }
 
-  function assess(run: ProofRun, rows: ProofJob[]) {
+  function assess(run: ProofRun, rows: ProofJob[]): {
+    outcome: ProofOutcome | "legacy-cover"; reasons: string[]; jobs: ProofJob[];
+    notRun: string[]; declaredNotRun: string[]; generation?: string; historical?: boolean;
+  } {
     const notRun: string[] = [];
     const declaredNotRun: string[] = [];
     if (!validRun(run)) return { outcome: "unverified" as const, reasons: ["invalid CI run identity"], notRun, declaredNotRun, jobs: [] };
     try {
       verifyScope(rows, run, false);
     } catch (error) {
-      return { outcome: "unverified" as const, reasons: [error instanceof Error ? error.message : String(error)], notRun, jobs: [] };
+      return { outcome: "unverified" as const, reasons: [error instanceof Error ? error.message : String(error)], notRun, declaredNotRun, jobs: [] };
+    }
+    if (profile.generations) {
+      const result = assessGenerationRows(run, rows, profile.generations);
+      if (result.outcome === "verified") {
+        for (const evidence of profile.jobEvidence) {
+          if (evidence.kind !== "not-run-marker") continue;
+          const steps = result.jobs.find(job => job.name === evidence.job)?.steps.filter(step => step?.name === evidence.step);
+          if (steps?.length !== 1 || steps[0]?.status !== "completed" || steps[0].conclusion !== "success") {
+            return { ...result, outcome: "failure" as const, reasons: [evidence.job + ": explicit NotRun marker missing"], notRun, declaredNotRun: [] };
+          }
+          declaredNotRun.push(evidence.job);
+        }
+      }
+      return { ...result, notRun, declaredNotRun };
     }
     const latest = new Map<string, ProofJob>();
     for (const job of rows) {

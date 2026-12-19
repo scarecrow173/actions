@@ -1,0 +1,353 @@
+[
+  {
+    "run": {
+      "id": 49091212904,
+      "name": "ci",
+      "path": ".github/workflows/ci.yml",
+      "head_sha": "b1ef50697806a396f6bd54f3583f54d6cba71a3c",
+      "head_branch": "main",
+      "event": "workflow_dispatch",
+      "conclusion": "failure",
+      "html_url": "https://github.com/scarecrow173/synvelis/actions/runs/49091212904",
+      "run_attempt": 1,
+      "updated_at": "2026-12-13T09:42:27Z",
+      "status": "completed",
+      "head_repository": {
+        "full_name": "scarecrow173/synvelis",
+        "fork": false
+      },
+      "repository": {
+        "full_name": "scarecrow173/synvelis",
+        "fork": false
+      }
+    },
+    "jobs": [
+      {
+        "id": 151007935069,
+        "name": "gw10-verify-macos",
+        "run_attempt": 1,
+        "run_id": 49091212904,
+        "head_sha": "b1ef50697806a396f6bd54f3583f54d6cba71a3c",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151007935247,
+        "name": "verify-macos",
+        "run_attempt": 1,
+        "run_id": 49091212904,
+        "head_sha": "b1ef50697806a396f6bd54f3583f54d6cba71a3c",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151007935278,
+        "name": "ui-verify (ubuntu-latest)",
+        "run_attempt": 1,
+        "run_id": 49091212904,
+        "head_sha": "b1ef50697806a396f6bd54f3583f54d6cba71a3c",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151007935338,
+        "name": "dep-guard",
+        "run_attempt": 1,
+        "run_id": 49091212904,
+        "head_sha": "b1ef50697806a396f6bd54f3583f54d6cba71a3c",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151007935352,
+        "name": "verify (windows-latest)",
+        "run_attempt": 1,
+        "run_id": 49091212904,
+        "head_sha": "b1ef50697806a396f6bd54f3583f54d6cba71a3c",
+        "status": "completed",
+        "conclusion": "failure",
+        "steps": [
+          {
+            "name": "Test synvelis-app gpui-test feature (mise run test-app-gpui)",
+            "number": 24,
+            "status": "completed",
+            "conclusion": "failure"
+          }
+        ]
+      },
+      {
+        "id": 151007935355,
+        "name": "ui-verify (windows-latest)",
+        "run_attempt": 1,
+        "run_id": 49091212904,
+        "head_sha": "b1ef50697806a396f6bd54f3583f54d6cba71a3c",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151007935366,
+        "name": "msrv-verify",
+        "run_attempt": 1,
+        "run_id": 49091212904,
+        "head_sha": "b1ef50697806a396f6bd54f3583f54d6cba71a3c",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151007935367,
+        "name": "ui-verify-macos",
+        "run_attempt": 1,
+        "run_id": 49091212904,
+        "head_sha": "b1ef50697806a396f6bd54f3583f54d6cba71a3c",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151007935422,
+        "name": "gw10-verify (windows-latest)",
+        "run_attempt": 1,
+        "run_id": 49091212904,
+        "head_sha": "b1ef50697806a396f6bd54f3583f54d6cba71a3c",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151007935431,
+        "name": "verify (ubuntu-latest)",
+        "run_attempt": 1,
+        "run_id": 49091212904,
+        "head_sha": "b1ef50697806a396f6bd54f3583f54d6cba71a3c",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151007935452,
+        "name": "gw10-verify (ubuntu-latest)",
+        "run_attempt": 1,
+        "run_id": 49091212904,
+        "head_sha": "b1ef50697806a396f6bd54f3583f54d6cba71a3c",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151007935496,
+        "name": "rt-verify",
+        "run_attempt": 1,
+        "run_id": 49091212904,
+        "head_sha": "b1ef50697806a396f6bd54f3583f54d6cba71a3c",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151016877171,
+        "name": "evidence",
+        "run_attempt": 1,
+        "run_id": 49091212904,
+        "head_sha": "b1ef50697806a396f6bd54f3583f54d6cba71a3c",
+        "status": "completed",
+        "conclusion": "failure",
+        "steps": [
+          {
+            "name": "Fail-closed evidence gate (mise run ci-summary-gate)",
+            "number": 7,
+            "status": "completed",
+            "conclusion": "failure"
+          }
+        ]
+      },
+      {
+        "id": 151016993452,
+        "name": "ci-summary",
+        "run_attempt": 1,
+        "run_id": 49091212904,
+        "head_sha": "b1ef50697806a396f6bd54f3583f54d6cba71a3c",
+        "status": "completed",
+        "conclusion": "failure",
+        "steps": [
+          {
+            "name": "Fail-closed full CI gate (mise run ci-summary-gate)",
+            "number": 7,
+            "status": "completed",
+            "conclusion": "failure"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "run": {
+      "id": 49255655247,
+      "name": "ci",
+      "path": ".github/workflows/ci.yml",
+      "head_sha": "011df2e323d98f919b09b48871675e76feccfba4",
+      "head_branch": "main",
+      "event": "workflow_dispatch",
+      "conclusion": "success",
+      "html_url": "https://github.com/scarecrow173/synvelis/actions/runs/49255655247",
+      "run_attempt": 1,
+      "updated_at": "2026-12-14T10:08:17Z",
+      "status": "completed",
+      "head_repository": {
+        "full_name": "scarecrow173/synvelis",
+        "fork": false
+      },
+      "repository": {
+        "full_name": "scarecrow173/synvelis",
+        "fork": false
+      }
+    },
+    "jobs": [
+      {
+        "id": 151536522837,
+        "name": "verify (ubuntu-latest)",
+        "run_attempt": 1,
+        "run_id": 49255655247,
+        "head_sha": "011df2e323d98f919b09b48871675e76feccfba4",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151536523222,
+        "name": "gw10-verify (ubuntu-latest)",
+        "run_attempt": 1,
+        "run_id": 49255655247,
+        "head_sha": "011df2e323d98f919b09b48871675e76feccfba4",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151536523306,
+        "name": "ui-verify (windows-latest)",
+        "run_attempt": 1,
+        "run_id": 49255655247,
+        "head_sha": "011df2e323d98f919b09b48871675e76feccfba4",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151536523329,
+        "name": "ui-verify-macos",
+        "run_attempt": 1,
+        "run_id": 49255655247,
+        "head_sha": "011df2e323d98f919b09b48871675e76feccfba4",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151536523367,
+        "name": "msrv-verify",
+        "run_attempt": 1,
+        "run_id": 49255655247,
+        "head_sha": "011df2e323d98f919b09b48871675e76feccfba4",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151536523375,
+        "name": "verify (windows-latest)",
+        "run_attempt": 1,
+        "run_id": 49255655247,
+        "head_sha": "011df2e323d98f919b09b48871675e76feccfba4",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151536523388,
+        "name": "rt-verify",
+        "run_attempt": 1,
+        "run_id": 49255655247,
+        "head_sha": "011df2e323d98f919b09b48871675e76feccfba4",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151536523444,
+        "name": "dep-guard",
+        "run_attempt": 1,
+        "run_id": 49255655247,
+        "head_sha": "011df2e323d98f919b09b48871675e76feccfba4",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151536523447,
+        "name": "ui-verify (ubuntu-latest)",
+        "run_attempt": 1,
+        "run_id": 49255655247,
+        "head_sha": "011df2e323d98f919b09b48871675e76feccfba4",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151536523461,
+        "name": "gw10-verify (windows-latest)",
+        "run_attempt": 1,
+        "run_id": 49255655247,
+        "head_sha": "011df2e323d98f919b09b48871675e76feccfba4",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151536523538,
+        "name": "gw10-verify-macos",
+        "run_attempt": 1,
+        "run_id": 49255655247,
+        "head_sha": "011df2e323d98f919b09b48871675e76feccfba4",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151536523556,
+        "name": "verify-macos",
+        "run_attempt": 1,
+        "run_id": 49255655247,
+        "head_sha": "011df2e323d98f919b09b48871675e76feccfba4",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151556636268,
+        "name": "evidence",
+        "run_attempt": 1,
+        "run_id": 49255655247,
+        "head_sha": "011df2e323d98f919b09b48871675e76feccfba4",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      },
+      {
+        "id": 151556781937,
+        "name": "ci-summary",
+        "run_attempt": 1,
+        "run_id": 49255655247,
+        "head_sha": "011df2e323d98f919b09b48871675e76feccfba4",
+        "status": "completed",
+        "conclusion": "success",
+        "steps": []
+      }
+    ]
+  }
+]

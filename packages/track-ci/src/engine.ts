@@ -25,7 +25,8 @@ type RunRef = { runId: number | null | undefined; attempt: number; updatedAt: st
 type AnyRun = RunKey & {
   id?: number | null; sha?: string | null; url?: string | null; conclusion?: string | null;
   event?: unknown; branch?: unknown; repo?: unknown; status?: unknown; pending?: boolean;
-  startedAt?: string | null; src?: string; fullCiVerification?: string; optionalNotRunJobs?: readonly string[];
+  startedAt?: string | null; src?: string; fullCiVerification?: string; proofGeneration?: string;
+  optionalNotRunJobs?: readonly string[]; declaredNotRunJobs?: readonly string[];
 };
 type FullRun = AnyRun & { id: number; sha: string; attempt: number };
 type Candidate = { kind: RunKind; run: AnyRun };
@@ -36,7 +37,25 @@ type Classification =
   | { kind: RunKind; reason?: never; run: FullRun };
 type Job = { name?: unknown; conclusion?: unknown };
 type Issue = { pull_request?: unknown; number?: number; body?: unknown };
-type Verification = { outcome: string; jobs?: readonly Job[]; reasons?: readonly string[]; notRun?: readonly string[] };
+type Verification = { outcome: string; historical?: boolean; generation?: string; jobs?: readonly Job[]; reasons?: readonly string[]; notRun?: readonly string[]; declaredNotRun?: readonly string[] };
+export type TrackerHistoryPolicy = Readonly<{
+  frontier: "proof" | "native-failure";
+  budget: number;
+}>;
+
+/** Opt-in only: the default tracker continues to use its existing fixed-point scan. */
+export function validateTrackerHistoryPolicy(raw: unknown): TrackerHistoryPolicy | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw) ||
+      Reflect.ownKeys(raw).some((key) => key !== "frontier" && key !== "budget"))
+    throw new TypeError("invalid tracker history policy fields");
+  const { frontier, budget = 12 } = raw as { frontier?: unknown; budget?: unknown };
+  if ((frontier !== "proof" && frontier !== "native-failure") || typeof budget !== "number" ||
+      !Number.isSafeInteger(budget) || budget < 1 || budget > 50)
+    throw new TypeError("invalid tracker history policy frontier or budget");
+  return Object.freeze({ frontier, budget });
+}
+
 export interface TrackerProof<Attempt = unknown> {
   profile: { workflowFile: string };
   readAttempt(request: (path: string) => unknown, repo: string, run: ProofRun): Promise<Attempt>;
@@ -997,10 +1016,11 @@ async function applyActions<Attempt>(actions: Action[], scope: TrackerScope, cli
 // the tracker job must fail and stay diagnosable rather than swallow a
 // permission or outage problem, and incomplete evidence must never produce
 // a close or a silent success.
-export async function run<Attempt>({ payload, client, scope: inputScope, proof, reconcile = false, dryRun = true }: {
-  payload?: unknown; client: TrackerClient<Attempt>; scope: ScopeInput; proof: TrackerProof<Attempt>; reconcile?: boolean; dryRun?: boolean;
+export async function run<Attempt>({ payload, client, scope: inputScope, proof, reconcile = false, dryRun = true, historyPolicy: rawHistoryPolicy }: {
+  payload?: unknown; client: TrackerClient<Attempt>; scope: ScopeInput; proof: TrackerProof<Attempt>; reconcile?: boolean; dryRun?: boolean; historyPolicy?: unknown;
 }): Promise<TrackerResult> {
   const scope = createTrackerScope(inputScope);
+  const historyPolicy = validateTrackerHistoryPolicy(rawHistoryPolicy);
   if (!proof || typeof proof.assess !== "function" || proof.profile?.workflowFile !== scope.workflowFile)
     throw new Error("an explicit proof policy for the same workflow file is required");
   if (typeof dryRun !== "boolean" || typeof reconcile !== "boolean") throw new Error("invalid tracker mode");
@@ -1072,12 +1092,24 @@ export async function run<Attempt>({ payload, client, scope: inputScope, proof, 
   // Records whose scope/ordering cannot be proven still count as evidence
   // of an incomplete list: they never become success but they block close
   // and resolved-suppression.
-  const unknownEvidence = historyParts
+  const unknownEvidence: Candidate[] = historyParts
     .filter((p) => p.disposition === "unknown")
     .map((p) => ({ kind: "unknown", run: { ...p.run, src: "history-unknown" } }));
+  const admitted = historyParts.filter((p) => p.disposition === "in").map((p) => p.run);
+  if (historyPolicy) {
+    const byAttempt = new Map<string, FullRun>();
+    for (const row of classified.run ? [...admitted, classified.run] : admitted) {
+      const key = row.id + ":" + row.attempt;
+      const prev = byAttempt.get(key);
+      if (prev && (prev.sha !== row.sha ||
+          (prev.status === "completed" && row.status === "completed" && prev.conclusion !== row.conclusion)))
+        throw new Error("inconsistent CI history and event for the same attempt");
+      byAttempt.set(key, row);
+    }
+  }
   const historyRuns = mergeRunRecords(
     [
-      ...historyParts.filter((p) => p.disposition === "in").map((p) => p.run),
+      ...admitted,
       // The incoming run may not be listed yet (eventual consistency), or
       // the list may lag on its latest attempt — it is still authoritative
       // for itself, so it always participates in the per-id merge.
@@ -1122,7 +1154,7 @@ export async function run<Attempt>({ payload, client, scope: inputScope, proof, 
     }
   }
   const evidence = [
-    toCand(classified.run, "event"),
+    historyPolicy ? null : toCand(classified.run, "event"),
     ...historyRuns.map((r) => toCand(r, "history")),
     ...storedCandidates,
     ...unknownEvidence,
@@ -1141,10 +1173,121 @@ export async function run<Attempt>({ payload, client, scope: inputScope, proof, 
     !fullCiProofs.has(proofKey(c.run)) &&
     !(c.kind === "failure" && storedFailure != null && storedFailure.runId === c.run.id &&
       (storedFailure.attempt ?? 1) === c.run.attempt && storedFailure.sha === c.run.sha);
+  // Read-only, opt-in compatibility frontier for explicitly declared proof generations.
+  if (historyPolicy) {
+    const records = evidence.filter(c => c.run.src === "history").sort((a, b) => compareSortKey(b.run, a.run));
+    const rawFailures = records.filter(c => c.kind === "failure");
+    const latestRawFailure = rawFailures[0];
+    const coverRuns: Candidate[] = [];
+    const processed = new Set<Candidate>();
+    let failureBoundary: Candidate | undefined;
+    let verified: Candidate | undefined;
+    let inspected = 0;
+    const assessCandidate = async (c: Candidate): Promise<Verification> => {
+      const run = c.run as AnyRun & ProofRun;
+      let verification: Verification;
+      try {
+        verification = proof.assess(run, await client.getFullCiAttempt(run));
+      } catch (error) {
+        if (historyPolicy.frontier === "native-failure" && error instanceof RetiredJobsEvidence)
+          return { outcome: "retired-proof" };
+        if (historyPolicy.frontier === "proof") return { outcome: "unknown" };
+        throw error;
+      }
+      fullCiProofs.set(proofKey(c.run), verification);
+      return verification;
+    };
+    const assessOrder = async (failure: Candidate, covers: Candidate[]) => {
+      let unknown = false;
+      for (const cover of covers) {
+        if (compareRunOrder(cover.run, refOf(failure.run)) !== "newer") continue;
+        try {
+          const status = await compareCoverage(failure.run.sha as string, cover.run.sha as string);
+          if (status === "identical" || status === "ahead") return "covered";
+          if (status !== "behind" && status !== "diverged") unknown = true;
+        } catch {
+          unknown = true;
+        }
+      }
+      return unknown ? "unknown" : "uncovered";
+    };
+    const neutral = (c: Candidate) => {
+      c.kind = "operational";
+      c.run.conclusion = "neutral";
+    };
+    const markUnknown = (c: Candidate) => {
+      c.kind = "unknown";
+      c.run.conclusion = null;
+      unknownEvidence.push({ kind: "unknown", run: c.run });
+    };
+    const reflect = (c: Candidate, v: Verification) => {
+      c.run.fullCiVerification = v.outcome;
+      if (v.generation !== undefined) c.run.proofGeneration = v.generation;
+      if (v.notRun?.length) c.run.optionalNotRunJobs = v.notRun;
+      if (v.declaredNotRun?.length) c.run.declaredNotRunJobs = v.declaredNotRun;
+    };
+    for (const c of records) {
+      if (historyPolicy.frontier === "proof") {
+        if (failureBoundary && compareRunOrder(c.run, refOf(failureBoundary.run)) === "stale") break;
+        if (storedFailure && compareRunOrder(c.run, storedFailure) === "stale") break;
+        if (!needsProof(c)) {
+          if (c.kind === "failure") {
+            processed.add(c);
+            failureBoundary = c;
+          }
+          continue;
+        }
+        if (c.kind === "success" && verified && compareRunOrder(verified.run, refOf(c.run)) === "newer") continue;
+      } else {
+        if (c.kind !== "success" ||
+            (latestRawFailure && compareRunOrder(c.run, refOf(latestRawFailure.run)) !== "newer")) continue;
+      }
+      if (inspected++ >= historyPolicy.budget) {
+        // A bounded search for a positive proof cannot erase an already
+        // admitted native negative. Do not read additional green rows.
+        if (historyPolicy.frontier === "native-failure") break;
+        result.effective = pickNewest(evidence);
+        result.actions = result.applied = [{ type: "noop", reason: "full-ci-proof-budget:held" }];
+        return result;
+      }
+      const v = await assessCandidate(c);
+      processed.add(c);
+      reflect(c, v);
+      if (v.outcome === "verified" && c.kind === "success") verified ??= c;
+      else if (v.outcome === "failure") {
+        c.kind = "failure";
+        c.run.conclusion = "failure";
+        if (historyPolicy.frontier === "proof" && v.historical) {
+          const coverage = await assessOrder(c, coverRuns);
+          if (coverage === "covered") neutral(c);
+          else if (coverage === "unknown") markUnknown(c);
+        }
+        if (c.kind === "failure") failureBoundary = c;
+      }
+      else if (v.outcome === "unknown" && historyPolicy.frontier === "proof") markUnknown(c);
+      else {
+        if (v.outcome === "legacy-cover") coverRuns.push(c);
+        neutral(c);
+      }
+      if (historyPolicy.frontier === "native-failure" && v.outcome !== "retired-proof") break;
+    }
+    for (const c of records) {
+      if (processed.has(c)) continue;
+      if (c.kind === "success" || (historyPolicy.frontier === "proof" && needsProof(c))) neutral(c);
+    }
+    if (historyPolicy.frontier === "native-failure" && canonical == null && coverRuns.length) {
+      for (const c of rawFailures) {
+        const coverage = await assessOrder(c, coverRuns);
+        // Historical compatibility: missing ancestry cannot itself invent a
+        // new product failure. Scope and strict ordering gated this candidate.
+        // This is never close evidence and never applies to subsequent failures.
+        if (coverage !== "uncovered") neutral(c);
+      }
+    }
+  } else {
   // Inspect decisive records to a fixed point. A row disappearing after
   // classification (for example Mac-only) cannot expose an unchecked raw
   // failure to the planner. On budget exhaustion, write no issue action.
-  {
     const inspect = async (candidate: Candidate) => {
       const { id, attempt } = candidate.run;
       const key = proofKey(candidate.run);
@@ -1300,8 +1443,19 @@ export async function run<Attempt>({ payload, client, scope: inputScope, proof, 
       : orderForState(newestFailure.run, stored?.failure) === "newer");
   let jobs: Job[] | null = null;
   if (willWriteFailure) {
-    const verification = fullCiProofs.get(proofKey(newestFailure.run));
-    jobs = (verification?.jobs?.length ? verification.jobs : await client.getRunJobs(newestFailure.run.id as number, newestFailure.run.attempt as number)).map((j) => ({
+    let verification = fullCiProofs.get(proofKey(newestFailure.run));
+    let rawJobs: readonly Job[];
+    if (historyPolicy && verification == null && newestFailure.run.src !== "marker") {
+      const run = newestFailure.run as AnyRun & ProofRun;
+      try {
+        verification = proof.assess(run, await client.getFullCiAttempt(run));
+      } catch (error) {
+        if (historyPolicy.frontier === "native-failure" || !(error instanceof RetiredJobsEvidence)) throw error;
+      }
+    }
+    if (historyPolicy) rawJobs = verification?.jobs ?? [];
+    else rawJobs = verification?.jobs?.length ? verification.jobs : await client.getRunJobs(newestFailure.run.id as number, newestFailure.run.attempt as number);
+    jobs = rawJobs.map((j) => ({
       // sanitize at the input boundary: these values end up both in the
       // rendered table and inside the marker JSON state.
       name: sanitizeText(j?.name),
@@ -1331,6 +1485,16 @@ export async function run<Attempt>({ payload, client, scope: inputScope, proof, 
     result.applied = await applyActions(result.actions, scope, client);
   }
   return result;
+}
+
+type GhFailure = Error & { stderr?: string | Buffer; status?: number; statusCode?: number };
+export class RetiredJobsEvidence extends Error {}
+
+function isHttp404(error: unknown) {
+  if (!(error instanceof Error)) return false;
+  const value = error as GhFailure;
+  return value.status === 404 || value.statusCode === 404 ||
+    (value.stderr !== undefined && /^gh: .*\(HTTP 404\)\s*$/m.test(String(value.stderr)));
 }
 
 // ------------------------------------------------------------ gh client --
@@ -1430,7 +1594,17 @@ export function makeGhClient<Attempt>({ repo, proof, gh = "gh", execFile = execF
     async getFullCiAttempt(run) {
       return proof.readAttempt((path) => {
         if (typeof path !== "string" || !path.startsWith(`/repos/${repo}/actions/runs/`)) throw new Error("proof read escaped its configured repository");
-        return apiJson([path.slice(1)]);
+        try {
+          return apiJson([path.slice(1)]);
+        } catch (error) {
+          // Tag only retired Jobs resource reads. A 404 from the final Run
+          // identity recheck must never be interpreted as safely retired jobs.
+          const prefix = `/repos/${repo}/actions/runs/${run.id}`;
+          const tail = path.slice(prefix.length);
+          if (path.startsWith(prefix) && /^(?:\/attempts\/\d+)?\/jobs(?:\?|$)/.test(tail) && isHttp404(error))
+            throw new RetiredJobsEvidence("CI Jobs evidence was not found", { cause: error });
+          throw error;
+        }
       }, repo, run);
     },
     async getRunJobs(runId, attempt) {
