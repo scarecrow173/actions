@@ -1,0 +1,168 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createProof, validateProofProfile } from "../lib/proof.mjs";
+
+const config = {
+  workflowFile: "verify-special.yml",
+  checkoutStep: "Attest actual checkout",
+  requiredJobs: ["compile (linux)", "compile (windows)"],
+  optionalJobs: ["compile (mac)"],
+  optionalNotRunConclusions: ["cancelled", "abandoned"],
+  legacySummaryJobs: ["old-aggregate"],
+};
+const proof = createProof(config);
+const repo = "sample-owner/sample_repo";
+const run = { id: 5, sha: "1".repeat(40), branch: "release/x", attempt: 1, event: "workflow_dispatch", conclusion: "success" };
+function job(name, id, options = {}) {
+  return {
+    id, run_id: run.id, name, run_attempt: 1, head_sha: run.sha, conclusion: "success", status: "completed",
+    steps: [{ name: config.checkoutStep, status: "completed", conclusion: "success", number: 1 }],
+    ...options,
+  };
+}
+const ok = () => [...config.requiredJobs, ...config.optionalJobs].map((name, i) => job(name, i + 20));
+const apiRun = (target, overrides = {}) => ({
+  id: target.id, run_attempt: target.attempt, status: "completed", head_sha: target.sha,
+  head_repository: { full_name: repo }, head_branch: target.branch, event: target.event,
+  conclusion: target.conclusion, path: ".github/workflows/verify-special.yml@refs/heads/release/x",
+  ...overrides,
+});
+function fake(target, { exact = ok(), history = exact, metadata, total } = {}) {
+  const hits = [];
+  const base = "/repos/" + repo + "/actions/runs/" + target.id;
+  const request = async (path) => {
+    hits.push(path);
+    if (path === base) return apiRun(target, metadata);
+    const [href, query] = path.split("?");
+    const p = new URLSearchParams(query);
+    assert.equal(p.get("per_page"), "100");
+    const page = Number(p.get("page"));
+    const start = 100 * (page - 1);
+    const isExact = href === base + "/attempts/" + target.attempt + "/jobs";
+    assert.ok(isExact || (href === base + "/jobs" && p.get("filter") === "all"));
+    const rows = isExact ? exact : history;
+    return { jobs: rows.slice(start, start + 100), total_count: total ?? rows.length };
+  };
+  return { request, hits };
+}
+
+test("invalid profile references fail closed", () => {
+  for (const patch of [
+    { workflowFile: "../evil.yml" }, { requiredJobs: [] }, { requiredJobs: ["x", "x"] },
+    { requiredJobs: ["a\nb"] }, { optionalJobs: config.requiredJobs },
+    { legacySummaryJobs: config.requiredJobs }, { foo: true }, { checkoutStep: " step " },
+    { optionalNotRunConclusions: ["failure"] }, { optionalJobs: [] },
+  ]) assert.throws(() => validateProofProfile({ ...config, ...patch }), TypeError);
+  const normalized = validateProofProfile({ workflowFile: "x.yaml", requiredJobs: ["build"], checkoutStep: "checkout" });
+  assert.deepEqual(normalized.optionalNotRunConclusions, []);
+  assert.ok(Object.isFrozen(normalized) && Object.isFrozen(normalized.requiredJobs));
+});
+
+test("non-default workflow/branch: prove exact checkout, then re-read metadata", async () => {
+  const { request, hits } = fake(run);
+  const rows = await proof.readAttempt(request, repo, run);
+  assert.equal(proof.assess(run, rows).outcome, "verified");
+  assert.deepEqual(hits, [
+    "/repos/" + repo + "/actions/runs/5/attempts/1/jobs?per_page=100&page=1",
+    "/repos/" + repo + "/actions/runs/5",
+  ]);
+});
+
+test("recheck rejects changes to SHA, event, branch, path, repository, attempt or conclusion", async () => {
+  for (const metadata of [
+    { head_sha: "2".repeat(40) }, { path: ".github/workflows/another.yml" }, { event: "pull_request" },
+    { head_branch: "else" }, { head_repository: { full_name: "another/else" } }, { run_attempt: 2 },
+    { conclusion: "failure" }, { status: "in_progress" },
+  ]) await assert.rejects(proof.readAttempt(fake(run, { metadata }).request, repo, run), /changed/);
+});
+
+test("malformed or disjoint job identities never attest an attempt", async () => {
+  for (const update of [
+    { run_id: 6 }, { head_sha: "2".repeat(40) }, { run_attempt: 2 },
+    { name: config.requiredJobs[1] }, { id: 21 }, { steps: null }, { status: "in_progress" },
+  ]) {
+    const rows = ok(); Object.assign(rows[0], update);
+    await assert.rejects(proof.readAttempt(fake(run, { exact: rows }).request, repo, run), /job|duplicated/);
+    assert.equal(proof.assess(run, rows).outcome, "unverified");
+  }
+});
+
+test("incomplete page and empty attempt never prove", async () => {
+  await assert.rejects(proof.readAttempt(fake(run, { total: 100 }).request, repo, run), /incomplete page/);
+  await assert.rejects(proof.readAttempt(fake(run, { exact: [] }).request, repo, run), /no visible jobs/);
+});
+
+test("stable pagination above 100 rows rechecks independently", async () => {
+  const rows = Array.from({ length: 101 }, (_, i) => job("job-" + i, 100 + i));
+  const { request, hits } = fake(run, { exact: rows });
+  assert.equal((await proof.readAttempt(request, repo, run)).length, 101);
+  assert.match(hits[1], /per_page=100&page=2$/);
+  const highLaneCount = createProof({ ...config, requiredJobs: rows.map((row) => row.name), optionalJobs: [], optionalNotRunConclusions: [] });
+  assert.equal(highLaneCount.assess(run, rows).outcome, "verified");
+});
+
+test("a missing, duplicate, or failed checkout guard cannot pass", () => {
+  for (const steps of [[], [ok()[0].steps[0], ok()[0].steps[0]],
+      [{ ...ok()[0].steps[0], conclusion: "failure" }]]) {
+    const rows = ok(); rows[0].steps = steps;
+    assert.equal(proof.assess(run, rows).outcome, "failure");
+  }
+});
+
+test("an unexpected or missing lane, even optional, cannot pass", () => {
+  for (const rows of [[...ok(), job("unexpected", 100)], ok().slice(1), ok().slice(0, 2)]) {
+    assert.equal(proof.assess(run, rows).outcome, "failure");
+  }
+});
+
+test("optional cancellation or abandonment is not a product failure and never verifies raw failure", () => {
+  for (const conclusion of config.optionalNotRunConclusions) {
+    const rows = ok(); Object.assign(rows[2], { conclusion, steps: [] });
+    const result = proof.assess({ ...run, conclusion: "failure" }, rows);
+    assert.equal(result.outcome, "optional-not-run");
+    assert.deepEqual(result.notRun, [config.optionalJobs[0]]);
+  }
+  const rows = ok(); Object.assign(rows[2], { conclusion: "cancelled", steps: [] });
+  const strict = createProof({ ...config, optionalNotRunConclusions: [] });
+  assert.equal(strict.assess({ ...run, conclusion: "failure" }, rows).outcome, "failure");
+});
+
+test("optional lane cancellation cannot conceal an actual failed step", () => {
+  const rows = ok();
+  rows[2].conclusion = "cancelled"; rows[2].steps[0].conclusion = "failure";
+  assert.equal(proof.assess({ ...run, conclusion: "failure" }, rows).outcome, "failure");
+});
+
+test("absence of current marker on legacy run is unverified, a known failed lane is failure", () => {
+  const rows = [...ok().map((j) => ({ ...j, steps: [] })), job("old-aggregate", 77, { conclusion: "failure", steps: [] })];
+  const target = { ...run, conclusion: "failure" };
+  assert.equal(proof.assess(target, rows).outcome, "unverified");
+  rows[1].conclusion = "failure";
+  assert.equal(proof.assess(target, rows).outcome, "failure");
+});
+
+test("all known lanes lacking checkout guards are never accepted", () => {
+  const rows = ok().map((j) => ({ ...j, steps: [] }));
+  assert.equal(proof.assess(run, rows).outcome, "failure");
+});
+
+test("partial rerun combines prior rows only after exact/all attempt equality", async () => {
+  const target = { ...run, attempt: 2 };
+  const exact = [job(config.requiredJobs[0], 100, { run_attempt: 2 })];
+  const history = [...ok(), ...exact];
+  const rows = await proof.readAttempt(fake(target, { exact, history }).request, repo, target);
+  assert.equal(proof.assess(target, rows).outcome, "verified");
+  const changed = [...ok(), { ...exact[0], id: 101 }];
+  await assert.rejects(proof.readAttempt(fake(target, { exact, history: changed }).request, repo, target), /disagree/);
+  assert.equal(proof.assess(target, ok()).outcome, "unverified");
+});
+
+test("partial rerun cannot erase prior optional actual failure with cancellation", async () => {
+  const target = { ...run, attempt: 2, conclusion: "failure" };
+  const exact = [job(config.optionalJobs[0], 100, { run_attempt: 2, conclusion: "cancelled", steps: [] })];
+  const prior = ok();
+  prior[2].conclusion = "failure";
+  const rows = await proof.readAttempt(fake(target, { exact, history: [...prior, ...exact] }).request, repo, target);
+  assert.equal(proof.assess(target, rows).outcome, "failure");
+});
+
