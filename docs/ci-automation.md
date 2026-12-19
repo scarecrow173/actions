@@ -25,7 +25,7 @@ For jobs that intentionally do not check out code, a profile may additionally sp
   {"job": "Real display", "kind": "not-run-marker", "step": "Record unavailable real display"}
 ]
 ```
-These must be named mandatory jobs from `requiredJobs`; at least one mandatory checkout-guarded job must remain. A marker counts only when its uniquely named step completed successfully. The evaluator reports `declaredNotRun` separately from optional infrastructure `notRun`: neither means hardware was tested. Profiles use exact names for positive evidence; old multi-generation product policies may need their own adapters and must not silently become a successful close.
+These must be named mandatory jobs from `requiredJobs`; at least one mandatory checkout-guarded job must remain. A marker counts only when its uniquely named step completed successfully. The evaluator reports `declaredNotRun` separately from optional infrastructure `notRun`: neither means hardware was tested. Profiles use exact names for positive evidence. Use a generation policy only if the tracker must interpret workflows that used different Job sets or proof steps.
 
 In each job of the caller's `quality.yml`, check out the triggering commit, then run the step with exactly the configured name:
 
@@ -71,6 +71,23 @@ jobs:
 ```
 
 Set `dry-run: 'false'` and `issues: write` on **one** writer implementation only after comparing plans. `allowed-events` names the monitored CI's event types, not the tracker trigger. The tracker supplies `decision` and `report-path` outputs. The JSON report is temporary on the runner; upload it explicitly if you need longer retention. No extra deployment key, PAT, or repository-to-repository token is required. For large histories the tracker switches from a branch-filtered query to an unfiltered workflow history and checks branch identity locally; above its 3,000-run bound it deliberately stops without modifying issues. Use a scoped tracker or add tested incremental coverage before adopting beyond that bound, not an unverified partial-history fallback.
+
+## Tracking across a workflow migration
+
+Ordinary profiles need no changes. For a tracker that must still interpret pre-migration runs, supply both `profile.generations` and a separate `history-policy` input. They are data from the trusted default-branch caller, not file paths or scripts. Don't read a profile from the branch or artifact being monitored. Tested profiles:
+
+| Profile JSON (pass the contents as `profile`) | `history-policy` input | Which success can close a failure Issue? |
+| --- | --- | --- |
+| [Synvelis](../examples/tracker-profiles/synvelis.json) | `{"frontier":"proof"}` | Current 12-job v2 only. An older evidence/summary success can cover a strictly earlier historical failure with proven ancestry, but cannot close an open Issue. |
+| [AudioLens](../examples/tracker-profiles/audio-lens.json) | `{"frontier":"native-failure"}` | Complete v1 **or** v2, including all mandatory jobs and the explicit GUI NotRun marker. The older v0 summary can cover an old failure but cannot close. |
+
+For a new migration, copy the closest profile and change the names to match your Jobs API. Declare the exact job/step signals that distinguish each generation. A declared conflicting pair fails; the first matching era's requirements are used. Each closing generation must attest every required checkout lane and any explicit NotRun marker. `cover` records what counted as historical recovery **without** authorizing close; `coverOnly: true` also evaluates adverse native outcomes against that retired contract. Configure whether to recognize signals in the latest row per job or in all admitted attempts. On a partial rerun, all-attempt rows must still match the current run, SHA and exact attempt data. Optional-job cancellation handling belongs to the ordinary profile; it cannot be combined with generation rules.
+
+The history policy specifies which runs need their Jobs data read. `proof` evaluates success and failure under the applicable era. `native-failure` keeps native failures adverse and probes newer raw successes. Its v0-style exception applies **only without a managed open Issue**: if comparing the historical SHAs fails, hold off creating an Issue for that older failure; do not mark it verified. Diverged history and later failures remain actionable. Neither mode uses an archived receipt to close. Both require verified newer evidence and branch-tip coverage to close, and outstanding pending or unknown evidence prevents close. The default proof budget is 12; change `budget` only if your tested policy requires it.
+
+If the all-attempt listing contradicts the exact attempt, the tracker does not treat the missing rows as successful evidence. In particular, the native-failure strategy stops without an Issue write on malformed or inconsistent Jobs data; an HTTP 404 from a retired Jobs endpoint is not the same as an authorization error, a changed run, or a failed run-identity read.
+
+These profiles are replay fixtures and configuration examples, not implicit defaults. Shipping them does not activate an Issue writer in either repository.
 
 ## Adopt safely
 
