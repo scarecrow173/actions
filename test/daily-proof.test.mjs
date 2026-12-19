@@ -25,7 +25,10 @@ test("production REST reader and proof compose over a partial rerun", async () =
       const target = new URL(url);
       requests.push(target.pathname + target.search);
       if (target.pathname.includes("/git/ref/")) return Response.json({ object: { sha } });
-      if (target.pathname.endsWith("/workflows/verify.yaml/runs")) return Response.json({ workflow_runs: [fullRun] });
+      if (target.pathname.endsWith("/workflows/verify.yaml/runs")) {
+        assert.equal(target.searchParams.get("head_sha"), sha);
+        return Response.json({ workflow_runs: [fullRun], total_count: 1 });
+      }
       if (target.pathname.endsWith("/attempts/2/jobs")) return Response.json({ jobs: [a], total_count: 1 });
       if (target.pathname.endsWith("/runs/7/jobs")) return Response.json({ jobs: [a, b], total_count: 2 });
       if (target.pathname.endsWith("/runs/7")) return Response.json({ ...fullRun, run_attempt: changeAttempt ? 3 : 2 });
