@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createProof, validateProofProfile } from "../.test-build/proof.js";
+import { createProof, validateProofProfile } from "../.test-build/shared/proof.js";
 
 const config = {
   workflowFile: "verify-special.yml",

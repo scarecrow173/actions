@@ -1,4 +1,5 @@
 import test from "node:test";
+import { parse } from "yaml";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -48,10 +49,10 @@ esac
   chmodSync(gh,0o700);
   const call=(kind)=>{
     const original=join(root,"actions",kind);
-    const manifest=readFileSync(join(original,"action.yml"),"utf8");
-    assert.match(manifest,/^  using: node24$/m);
-    const main=manifest.match(/^  main: (dist\/index\.mjs)$/m)?.[1];
-    assert.ok(main,"published action must specify its distributable bundle");
+    const manifest=parse(readFileSync(join(original,"action.yml"),"utf8"));
+    assert.equal(manifest.runs?.using, "node24");
+    const main=manifest.runs.main;
+    assert.equal(main, "dist/index.mjs", "published action must specify its distributable bundle");
     // Run a copy of exactly the distribution file; no lib/, src/, or
     // development node_modules exist relative to the isolated entrypoint.
     const distribution=join(dir,kind);

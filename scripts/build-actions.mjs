@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { discoverNodeActions, requireIsolatedSource } from "./action-layout.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const args = process.argv.slice(2);
@@ -10,12 +11,13 @@ if (args.length && (args.length !== 1 || args[0] !== "--check")) {
 }
 const check = args.length === 1;
 const stale = [];
-for (const name of ["daily", "track-ci"]) {
-  const path = `actions/${name}/dist/index.mjs`;
+const bundles = [];
+for (const { slug, entry, dest: path } of await discoverNodeActions(root)) {
   const dest = resolve(root, path);
   const result = await build({
     absWorkingDir: root,
-    entryPoints: [`src/entries/${name}.ts`],
+    entryPoints: [entry],
+    metafile: true,
     outfile: path,
     write: false,
     bundle: true,
@@ -29,6 +31,10 @@ for (const name of ["daily", "track-ci"]) {
   if (result.outputFiles.length !== 1 || !artifact || artifact.path !== dest) {
     throw new Error(`Expected exactly one bundle at ${path}`);
   }
+  requireIsolatedSource(slug, result.metafile.inputs);
+  bundles.push({ dest, path, artifact });
+}
+for (const { dest, path, artifact } of bundles) {
   if (check) {
     const prev = await readFile(dest).catch((error) => {
       if (error.code === "ENOENT") return null;
