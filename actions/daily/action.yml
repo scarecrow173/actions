@@ -1,0 +1,26 @@
+name: Daily CI decision
+description: Decide whether the configured branch needs CI and optionally dispatch it.
+inputs:
+  profile:
+    description: JSON verification profile, provided by the trusted caller.
+    required: true
+  token:
+    description: Current repository's GitHub token.
+    default: ${{ github.token }}
+  dry-run:
+    description: Plan the operation without dispatching or changing issues.
+    default: 'true'
+  expected-sha-input:
+    description: Name of the target workflow_dispatch string input carrying the expected commit.
+    default: expected_sha
+  max-auto-dispatches:
+    description: Maximum automatic dispatches per commit (0 to 20).
+    default: '2'
+outputs:
+  decision:
+    description: Scheduler decision or newest observed evidence kind (not a CI pass).
+  report-path:
+    description: Path to the JSON decision report in the runner temporary directory.
+runs:
+  using: node24
+  main: index.mjs
