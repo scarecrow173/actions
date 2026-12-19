@@ -98,9 +98,6 @@ export function validateProofProfile(raw: unknown) {
 const validId = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
 const validRun = (run: ProofRun) => validId(run?.id) && validId(run.attempt) &&
   typeof run.sha === "string" && SHA_RE.test(run.sha) && validText(run.branch) && validText(run.conclusion);
-// JSON step entries can be null or omit a conclusion; neither records a failure.
-const actualStepFailure = (job: ProofJob) => job.steps.some((step) =>
-  typeof step?.conclusion === "string" && STEP_FAILURE.has(step.conclusion));
 
 function sameJob(a: ProofJob | undefined, b: ProofJob) {
   const steps = (job: ProofJob) => job.steps.map((s) => [s?.name, s?.status, s?.conclusion, s?.number]);
@@ -158,6 +155,13 @@ export function createProof(raw: unknown) {
   const policies = new Map(profile.jobEvidence.map((item) => [item.job, item]));
   const legacySummary = new Set(profile.legacySummaryJobs);
   const isOptionalNotRun = (job: ProofJob) => optional.has(job.name) && profile.optionalNotRunConclusions.includes(job.conclusion);
+  const actualStepFailure = (job: ProofJob) => {
+    // Runner startup on an explicitly interrupted lane is not an executed test.
+    // A concrete failed/timed-out step is never masked, even on an older attempt.
+    const interrupted = isOptionalNotRun(job) && (job.conclusion === "cancelled" || job.conclusion === "abandoned");
+    return job.steps.some((step) => typeof step?.conclusion === "string" && STEP_FAILURE.has(step.conclusion) &&
+      !(interrupted && step.conclusion === "startup_failure"));
+  };
   const expectedPath = ".github/workflows/" + profile.workflowFile;
 
   async function readAttempt(requestPage: RequestPage, repo: string, run: ProofRun) {
@@ -212,8 +216,10 @@ export function createProof(raw: unknown) {
       (actualStepFailure(job) || (!isOptionalNotRun(job) && NEGATIVE.has(job.conclusion))))
       .map((job) => job.name + ": " + (actualStepFailure(job) ? "step failure" : job.conclusion));
     if (directFailures.length) return verdict("failure", directFailures);
-    if (jobs.some((job) => legacySummary.has(job.name))) return verdict("unverified", ["legacy CI proof cannot attest the current generation"]);
-    if (!jobs.some((job) => known.has(job.name) && !policies.has(job.name) && job.steps.some((step) => step?.name === profile.checkoutStep))) {
+    // Any visible current marker identifies the generation, not proof of a pass:
+    // the exact expected lanes and their successful markers are checked below.
+    if (!jobs.some((job) => job.steps.some((step) => step?.name === profile.checkoutStep))) {
+      if (jobs.some((job) => legacySummary.has(job.name))) return verdict("unverified", ["legacy CI proof cannot attest the current generation"]);
       if (names.every((name) => latest.has(name))) return verdict("failure", ["all CI checkout guards are missing"]);
       return verdict("unverified", ["checkout proof unavailable"]);
     }

@@ -69,7 +69,6 @@ function validateProofProfile(raw) {
 }
 var validId = (value) => Number.isSafeInteger(value) && value > 0;
 var validRun = (run2) => validId(run2?.id) && validId(run2.attempt) && typeof run2.sha === "string" && SHA_RE.test(run2.sha) && validText(run2.branch) && validText(run2.conclusion);
-var actualStepFailure = (job) => job.steps.some((step) => typeof step?.conclusion === "string" && STEP_FAILURE.has(step.conclusion));
 function sameJob(a, b) {
   const steps = (job) => job.steps.map((s) => [s?.name, s?.status, s?.conclusion, s?.number]);
   return a != null && a.id === b.id && a.status === b.status && a.conclusion === b.conclusion && JSON.stringify(steps(a)) === JSON.stringify(steps(b));
@@ -118,6 +117,10 @@ function createProof(raw) {
   const policies = new Map(profile.jobEvidence.map((item) => [item.job, item]));
   const legacySummary = new Set(profile.legacySummaryJobs);
   const isOptionalNotRun = (job) => optional.has(job.name) && profile.optionalNotRunConclusions.includes(job.conclusion);
+  const actualStepFailure = (job) => {
+    const interrupted = isOptionalNotRun(job) && (job.conclusion === "cancelled" || job.conclusion === "abandoned");
+    return job.steps.some((step) => typeof step?.conclusion === "string" && STEP_FAILURE.has(step.conclusion) && !(interrupted && step.conclusion === "startup_failure"));
+  };
   const expectedPath = ".github/workflows/" + profile.workflowFile;
   async function readAttempt(requestPage, repo, run2) {
     if (!validRun(run2) || typeof repo !== "string" || !REPO_RE.test(repo) || repo.endsWith("/.") || repo.endsWith("/..")) {
@@ -160,8 +163,8 @@ function createProof(raw) {
     const verdict = (outcome, reasons2 = []) => ({ outcome, reasons: reasons2, notRun, declaredNotRun, jobs });
     const directFailures = jobs.filter((job) => known.has(job.name) && (actualStepFailure(job) || !isOptionalNotRun(job) && NEGATIVE.has(job.conclusion))).map((job) => job.name + ": " + (actualStepFailure(job) ? "step failure" : job.conclusion));
     if (directFailures.length) return verdict("failure", directFailures);
-    if (jobs.some((job) => legacySummary.has(job.name))) return verdict("unverified", ["legacy CI proof cannot attest the current generation"]);
-    if (!jobs.some((job) => known.has(job.name) && !policies.has(job.name) && job.steps.some((step) => step?.name === profile.checkoutStep))) {
+    if (!jobs.some((job) => job.steps.some((step) => step?.name === profile.checkoutStep))) {
+      if (jobs.some((job) => legacySummary.has(job.name))) return verdict("unverified", ["legacy CI proof cannot attest the current generation"]);
       if (names.every((name) => latest.has(name))) return verdict("failure", ["all CI checkout guards are missing"]);
       return verdict("unverified", ["checkout proof unavailable"]);
     }
@@ -994,6 +997,7 @@ async function run({ payload, client, scope: inputScope, proof, reconcile = fals
       for (const c of evidence) {
         if (c.run.id !== id || c.run.attempt !== attempt || c.run.src === "marker") continue;
         c.run.fullCiVerification = verification.outcome;
+        if (verification.notRun?.length) c.run.optionalNotRunJobs = verification.notRun;
         if (verification.outcome === "failure") {
           c.kind = "failure";
           c.run.conclusion = "failure";

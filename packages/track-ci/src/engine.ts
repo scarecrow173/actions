@@ -25,7 +25,7 @@ type RunRef = { runId: number | null | undefined; attempt: number; updatedAt: st
 type AnyRun = RunKey & {
   id?: number | null; sha?: string | null; url?: string | null; conclusion?: string | null;
   event?: unknown; branch?: unknown; repo?: unknown; status?: unknown; pending?: boolean;
-  startedAt?: string | null; src?: string; fullCiVerification?: string;
+  startedAt?: string | null; src?: string; fullCiVerification?: string; optionalNotRunJobs?: readonly string[];
 };
 type FullRun = AnyRun & { id: number; sha: string; attempt: number };
 type Candidate = { kind: RunKind; run: AnyRun };
@@ -36,7 +36,7 @@ type Classification =
   | { kind: RunKind; reason?: never; run: FullRun };
 type Job = { name?: unknown; conclusion?: unknown };
 type Issue = { pull_request?: unknown; number?: number; body?: unknown };
-type Verification = { outcome: string; jobs?: readonly Job[]; reasons?: readonly string[] };
+type Verification = { outcome: string; jobs?: readonly Job[]; reasons?: readonly string[]; notRun?: readonly string[] };
 export interface TrackerProof<Attempt = unknown> {
   profile: { workflowFile: string };
   readAttempt(request: (path: string) => unknown, repo: string, run: ProofRun): Promise<Attempt>;
@@ -1156,6 +1156,7 @@ export async function run<Attempt>({ payload, client, scope: inputScope, proof, 
       for (const c of evidence) {
         if (c.run.id !== id || c.run.attempt !== attempt || c.run.src === "marker") continue;
         c.run.fullCiVerification = verification.outcome;
+        if (verification.notRun?.length) c.run.optionalNotRunJobs = verification.notRun;
         if (verification.outcome === "failure") {
           c.kind = "failure";
           c.run.conclusion = "failure";
