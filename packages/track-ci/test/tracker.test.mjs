@@ -9,7 +9,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createProof } from "../.test-build/shared/proof.js";
+import { createProof } from "@scarecrow173/actions-core/proof";
 const CHECKOUT_STEP = "Confirm revision";
 const REQUIRED_JOBS = ["compile", "system-test", "pack"];
 const OPTIONAL_JOBS = ["platform-preview"];
@@ -37,7 +37,7 @@ import {
   sanitizeText,
   sanitizeUrl,
   scopeMatches,
-} from "../.test-build/actions/track-ci/engine.js";
+} from "../src/engine.ts";
 
 const REPO = "example/application";
 const SHA_A = "0123456789abcdef0123456789abcdef01234567";

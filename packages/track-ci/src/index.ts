@@ -1,6 +1,6 @@
 import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from "node:child_process";
-import { input, main, textInput } from "../../shared/runner.js";
-import { makeGhClient, run } from "./engine.js";
+import { input, main, textInput } from "@scarecrow173/actions-core/runner";
+import { makeGhClient, run } from "./engine.ts";
 
 function allowedEvents(raw: string): string[] {
   const events = raw.split(",").map(event => event.trim());

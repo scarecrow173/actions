@@ -1,0 +1,12 @@
+{
+  "name": "@scarecrow173/actions-core",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "exports": {
+    "./proof": "./src/proof.ts",
+    "./runner": "./src/runner.ts"
+  }
+}

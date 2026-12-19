@@ -1,7 +1,7 @@
 // Daily CI scheduling engine. Derived from Ruviform ci/daily/decide.mjs
 // (Git blob 4e8f6947ac2c213e46f04a565b02f5d1206fe231). Product policy belongs to callers.
 
-import type { Proof, ProofJob, ProofRun } from "../../shared/proof.js";
+import type { Proof, ProofJob, ProofRun } from "@scarecrow173/actions-core/proof";
 
 export interface WorkflowRun {
   id: number;

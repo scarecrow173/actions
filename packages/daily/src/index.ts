@@ -1,5 +1,5 @@
-import { input, main, textInput } from "../../shared/runner.js";
-import { createGitHubClient, execute } from "./engine.js";
+import { input, main, textInput } from "@scarecrow173/actions-core/runner";
+import { createGitHubClient, execute } from "./engine.ts";
 
 await main(["schedule", "workflow_dispatch"], async (context) => {
   const { env, proof, workflow, dryRun, repo, token, fetchImpl, branch } = context;
