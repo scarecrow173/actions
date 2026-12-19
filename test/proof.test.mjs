@@ -166,3 +166,35 @@ test("partial rerun cannot erase prior optional actual failure with cancellation
   assert.equal(proof.assess(target, rows).outcome, "failure");
 });
 
+test("data-only special job evidence preserves a declared NotRun separately from infrastructure", () => {
+  const jobEvidence = [
+    { job: "dependency", kind: "status-only" },
+    { job: "real gui", kind: "not-run-marker", step: "Record real GUI as NotRun" },
+  ];
+  const checked = createProof({ ...config, requiredJobs: [...config.requiredJobs, "dependency", "real gui"], jobEvidence });
+  const state = [...ok(), job("dependency", 32, { steps: [] }), job("real gui", 33, { steps: [
+    { name: "Record real GUI as NotRun", status: "completed", conclusion: "success", number: 1 },
+  ] })];
+  const report = checked.assess(run, state);
+  assert.equal(report.outcome, "verified");
+  assert.deepEqual(report.declaredNotRun, ["real gui"]);
+  assert.deepEqual(report.notRun, []);
+  for (const steps of [[], [...state[4].steps, ...state[4].steps],
+      [{ ...state[4].steps[0], conclusion: "skipped" }]]) {
+    assert.equal(checked.assess(run, [...state.slice(0, 4), { ...state[4], steps }]).outcome, "failure");
+  }
+  const wrongSha = state.map((row) => row.name === "dependency" ? { ...row, head_sha: "2".repeat(40) } : row);
+  assert.equal(checked.assess(run, wrongSha).outcome, "unverified");
+});
+test("cannot smuggle job exceptions or exempt every mandatory checkout guard", () => {
+  const raw = { ...config, requiredJobs: ["a", "b", "c"] };
+  for (const jobEvidence of [
+    [{ job: "foreign", kind: "status-only" }], [{ job: config.optionalJobs[0], kind: "status-only" }],
+    [{ job: "a", kind: "shell", step: "unexpected" }],
+    [{ job: "a", kind: "status-only", step: "unexpected" }],
+    [{ job: "a", kind: "not-run-marker", step: config.checkoutStep }],
+    [{ job: "a", kind: "status-only" }, { job: "a", kind: "status-only" }],
+    ["a", "b", "c"].map((job) => ({ job, kind: "status-only" })),
+  ]) assert.throws(() => createProof({ ...raw, jobEvidence }), TypeError);
+});
+
