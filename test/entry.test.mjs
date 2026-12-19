@@ -31,7 +31,7 @@ globalThis.fetch=async(url,options={})=>{
   const path=write("event.json",JSON.stringify(opts.payload??{repository:{full_name:repo,default_branch:branch}}));
   const env={PATH:dir+":"+process.env.PATH,HOME:dir,RUNNER_TEMP:dir,GITHUB_API_URL:"https://api.github.com",GITHUB_SERVER_URL:"https://github.com",GITHUB_REPOSITORY:repo,GITHUB_REF:"refs/heads/"+branch,GITHUB_EVENT_NAME:"schedule",GITHUB_EVENT_PATH:path,GITHUB_OUTPUT:output,GITHUB_STEP_SUMMARY:summary,INPUT_PROFILE:JSON.stringify(profile),INPUT_TOKEN:"local-fiction","INPUT_WORKFLOW-NAME":"Nightly Quality",...opts.env};
   // Executable fixture stands in for the hosted runner's gh binary; records every invocation.
-  const gh=write("gh",`#!/bin/sh
+  const gh=write("gh",opts.gh ?? `#!/bin/sh
 printf '%s\\n' "$*" >> '${log}'
 [ "$GH_HOST" = github.com ] && [ "$GH_TOKEN" = local-fiction ] || exit 80
 case "$*" in
@@ -76,9 +76,69 @@ for (const [name,opts] of [
  ["case-sensitive opt-in",{env:{"INPUT_DRY-RUN":"FALSE"}}],
  ["foreign event repository",{payload:{repository:{full_name:"other/foreign"}}}],
  ["non-GitHub service",{env:{GITHUB_API_URL:"https://example.test"}}],
+ ["history policy alone",{env:{"INPUT_HISTORY-POLICY":'{"frontier":"native-failure"}'}}],
+ ["history policy cannot load a caller path",{env:{"INPUT_HISTORY-POLICY":"../policy.js"}}],
  ["non-data profile",{env:{INPUT_PROFILE:JSON.stringify({...profile,script:"echo example"})}}],
 ]) test("tracker entry refuses "+name+" without touching issues or workflow history",t=>{
  const f=fixture(t,opts);const result=f.call();assert.equal(result.status,1);
  assert.doesNotMatch(f.log(),/POST|PATCH|\/actions\/workflows/);assert.equal(f.outputs(),"");
  assert.doesNotMatch(result.stderr,/local-fiction/);
+});
+
+// Run the distributed bundle, not a helper: policy JSON and API metadata are
+// the only evidence that can enter this isolated action directory.
+const current = { id:"current", anyOf:[{allOf:["current"]}], requiredJobs:["build"],
+ markers:[{job:"build",step:"Checkout now"}], stepFailures:["failure","timed_out"],
+ proofOnNativeFailure:"failure" };
+const retired = {id:"archived", anyOf:[{allOf:["old"]}], requiredJobs:["build"],
+ markers:[], stepFailures:["failure","timed_out"], proofOnNativeFailure:"failure", coverOnly:true,
+ cover:{markers:[{job:"build",step:"Checkout before"}],stepFailures:["failure","timed_out"],
+   nativeFailureJobNames:["build"],nativeFailureConclusions:["failure","timed_out"]}};
+const erasProfile={workflowFile:"quality.yml",checkoutStep:"Checkout now",requiredJobs:["build"],generations:{
+ observe:"latest-per-job",signals:[{id:"current",kind:"step",name:"Checkout now"},{id:"old",kind:"step",name:"Checkout before"}],
+ conflicts:[["current","old"]],eras:[current,retired],mixed:"failure",unmarked:"failure",mixedHistory:"always-read-history"}};
+test("generations without an explicit history policy never modify Issues",t=>{
+ const f=fixture(t,{env:{INPUT_PROFILE:JSON.stringify(erasProfile),"INPUT_DRY-RUN":"false"}});
+ assert.equal(f.call().status,1);assert.doesNotMatch(f.log(),/issues\?|actions\/workflows|POST|PATCH/);
+});
+for(const frontier of ["proof","native-failure"])for(const runKind of ["archived","current"])
+test("distributed "+frontier+" tracker cannot close from cover-only evidence; "+runKind,t=>{
+ const row=(id,conclusion,head_sha)=>({id,run_attempt:1,status:"completed",conclusion,head_sha,
+   head_branch:branch,head_repository:{full_name:repo},repository:{full_name:repo},name:"Nightly Quality",
+   path:".github/workflows/quality.yml",event:"push",updated_at:"2026-01-0"+id+"T00:00:00Z",
+   html_url:"https://github.com/"+repo+"/actions/runs/"+id});
+ const old=row(1,"failure","b".repeat(40)), fresh=row(2,"success",sha);
+ const state={latest:{runId:1,attempt:1,updatedAt:old.updated_at},
+   failure:{runId:1,sha:old.head_sha,attempt:1,updatedAt:old.updated_at},history:[]};
+ const body="<!-- ci-issue-tracker:"+JSON.stringify({v:1,scope:{repo,workflow:"Nightly Quality",branch},state})+" -->";
+ const jobs=(run,stepName)=>({total_count:1,jobs:[{id:run.id*10,run_id:run.id,run_attempt:1,
+   head_sha:run.head_sha,name:"build",status:"completed",conclusion:run.conclusion,
+   steps:[{name:stepName,status:"completed",conclusion:"success"}]}]});
+ const api=new Map([
+  ["repos/"+repo+"/issues?labels=ci-failure&state=open&per_page=100", {number:7,body}],
+  ["repos/"+repo+"/actions/workflows/quality.yml/runs?branch=trunk&per_page=100&page=1",{total_count:2,workflow_runs:[fresh,old]}],
+  ["repos/"+repo+"/branches/trunk",{commit:{sha}}],
+  ["repos/"+repo+"/compare/"+old.head_sha+"..."+sha,{status:"ahead"}],
+  ["repos/"+repo+"/compare/"+sha+"..."+sha,{status:"identical"}],
+ ]);
+ for(const run of [old,fresh]) {
+   const path="repos/"+repo+"/actions/runs/"+run.id;
+   api.set(path,run);api.set(path+"/attempts/1/jobs?per_page=100&page=1",jobs(run,runKind==="archived"?"Checkout before":"Checkout now"));
+ }
+ const gh=`#!/usr/bin/env node
+const fs=require("node:fs");
+const args=process.argv.slice(2), p=args[1];
+if (args[0]!=="api" || args.includes("-f") || args.includes("-X")) process.exit(85);
+fs.appendFileSync(process.env.HOME+"/requests","gh-read "+p+"\\n");
+const routes=new Map(${JSON.stringify([...api])});
+if(!routes.has(p)) process.exit(86);
+console.log(JSON.stringify(routes.get(p)));
+`;
+ const f=fixture(t,{gh,env:{INPUT_PROFILE:JSON.stringify(erasProfile),"INPUT_HISTORY-POLICY":JSON.stringify({frontier}),
+   GITHUB_EVENT_NAME:frontier==="proof"?"workflow_run":"schedule"},payload:{repository:{full_name:repo},action:"completed",workflow_run:fresh}});
+ const result=f.call();assert.equal(result.status,0,result.stderr+"\n"+f.log());
+ const report=JSON.parse(readFileSync(f.outputs().match(/^report-path=(.*)$/m)[1]));
+ assert.equal(report.dryRun,true);assert.equal(report.canonical,7);
+ assert.equal(report.actions.some(a=>a.type==="close-recovered"),runKind==="current");
+ assert.match(f.log(),/runs\/2\/attempts\/1\/jobs/);
 });

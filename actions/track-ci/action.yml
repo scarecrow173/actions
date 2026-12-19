@@ -4,6 +4,9 @@ inputs:
   profile:
     description: JSON verification profile, provided by the trusted caller.
     required: true
+  history-policy:
+    description: Optional JSON history policy, required only for multi-generation profiles.
+    default: ''
   token:
     description: Current repository's GitHub token.
     default: ${{ github.token }}

@@ -20,6 +20,7 @@ function proofFor(scope) {
 }
 import {
   ALLOWED_EVENTS,
+  RetiredJobsEvidence,
   classifyHistoryRecord,
   classifyRun,
   compareRunOrder,
@@ -1904,4 +1905,125 @@ test("large history holds at the explicit bound without reading unbounded pages"
   const { client, calls } = historyTransport(() => ({ total_count: 3001, workflow_runs: [] }));
   await assert.rejects(client.getRunHistory(scope), /3000-run pagination limit/);
   assert.equal(calls.length, 2);
+});
+
+const eraProof = (verdicts) => ({
+  ...proofFor(scope),
+  assess(run) { return verdicts[run.id] ?? { outcome: "verified" }; },
+});
+const firstBad = histRun(100, SHA_A, "failure", T1);
+const laterGreen = histRun(101, SHA_C, "success", T2);
+const openLegacyIssue = { number: 12, body: renderMarker(scope, failureState()) };
+for (const mode of ["event", "reconcile"]) {
+  const invoke = (options) => runTracker({
+    ...options, scope, dryRun: false, reconcile: mode === "reconcile",
+    ...(mode === "event" ? { payload: payload({ workflow_run: laterGreen }) } : {}),
+  });
+  test(mode + ": historical lineage suppresses resolved failure but cannot close", async () => {
+    for (const frontier of ["proof", "native-failure"]) {
+      for (const issues of [[], [openLegacyIssue]]) {
+        const client = mockClient({ issues, history: [laterGreen, firstBad] });
+        const r = await invoke({ client, historyPolicy: { frontier }, proof: eraProof({
+          100: { outcome: "failure", historical: true }, 101: { outcome: "legacy-cover", historical: true },
+        }) });
+        assert.deepEqual(r.actions.map(x => x.type), [issues.length ? "update" : "noop"]);
+        assert(!client.calls.some(x => x.startsWith("closeIssue") || x.startsWith("createIssue")));
+      }
+    }
+  });
+  test(mode + ": independently verified prior-schema green may close matching current issue", async () => {
+    const client = mockClient({ issues: [openLegacyIssue], history: [laterGreen, firstBad] });
+    const r = await invoke({ client, historyPolicy: { frontier: "native-failure" }, proof: eraProof({
+      100: { outcome: "failure", historical: true }, 101: { outcome: "verified", generation: "prior" },
+    }) });
+    assert.equal(r.actions.at(-1).type, "close-recovered");
+    assert(client.calls.includes("closeIssue:#12"));
+  });
+  test(mode + ": divergent and fresh failures remain actionable", async () => {
+    for (const frontier of ["proof", "native-failure"]) {
+      const client = mockClient({ history: [laterGreen, firstBad], compare: "diverged" });
+      const r = await invoke({ client, historyPolicy: { frontier }, proof: eraProof({
+        100: { outcome: "failure", historical: true }, 101: { outcome: "legacy-cover" },
+      }) });
+      assert.equal(r.actions.at(-1).type, "create");
+      assert(client.calls.includes("createIssue"));
+    }
+  });
+  test(mode + ": unknown legacy coverage is held without using it to close", async () => {
+    for (const frontier of ["proof", "native-failure"]) {
+      const client = mockClient({ history: [laterGreen, firstBad], failOn: "compareCommits" });
+      const r = await invoke({ client, historyPolicy: { frontier }, proof: eraProof({
+        100: { outcome: "failure", historical: true }, 101: { outcome: "legacy-cover" },
+      }) });
+      assert.equal(r.actions.at(-1).type, "noop");
+      assert(!client.calls.some(x => x.startsWith("closeIssue") || x.startsWith("createIssue")));
+    }
+  });
+  test(mode + ": only retired Jobs 404 allows native frontier past an unproved success", async () => {
+    const newest = histRun(102, SHA_D, "success", T3);
+    const client = mockClient({ history: [newest, laterGreen, firstBad] });
+    const originalRead = client.getFullCiAttempt;
+    client.getFullCiAttempt = async r => {
+      if (r.id === 102) throw new RetiredJobsEvidence("retired attempt");
+      return originalRead(r);
+    };
+    const policy = { frontier: "native-failure" };
+    const r = await invoke({ client, historyPolicy: policy, proof: eraProof({}) });
+    assert.equal(r.actions.at(-1).type, "noop");
+    assert.deepEqual(client.proofCalls, [101]);
+    client.getFullCiAttempt = async () => { throw new Error("malformed response"); };
+    await assert.rejects(invoke({ client, historyPolicy: policy, proof: eraProof({}) }), /malformed response/);
+    assert(!client.calls.some(x => x.startsWith("closeIssue") || x.startsWith("createIssue")));
+  });
+}
+
+test("malformed history policies are rejected before reads or writes", async () => {
+  for (const historyPolicy of [null, [], {}, { frontier: "unbounded" }, { frontier: "proof", budget: 0 },
+      { frontier: "proof", budget: 51 }, { frontier: "proof", executable: "delegate" }]) {
+    const client = mockClient();
+    await assert.rejects(run({ client, scope, payload: payload(), historyPolicy }), /history policy/);
+    assert.deepEqual(client.calls, []);
+  }
+});
+
+test("conflicting terminal raw event and history on the same attempt holds with no Issue writes", async () => {
+  const client = mockClient({ history: [firstBad] });
+  await assert.rejects(run({ client, scope, payload: payload({ workflow_run: { conclusion: "success" } }),
+    historyPolicy: { frontier: "proof" } }), /same attempt/);
+  assert(!client.calls.includes("createIssue"));
+});
+
+test("transport tags only the 404 from a Jobs endpoint, never a recheck 404", async () => {
+  const endpoint = "repos/" + REPO + "/actions/runs/100";
+  const runEvidence = { id: 100, attempt: 2, sha: SHA_A };
+  for (const path of [endpoint, endpoint + "/attempts/2/jobs?per_page=100", endpoint + "/jobs?filter=all"]) {
+    const proof = {
+      profile: { workflowFile: "ci.yml" },
+      async readAttempt(request) { return request("/" + path); },
+      assess() { throw new Error("must not be reached"); },
+    };
+    const client = makeGhClient({ repo: REPO, proof, execFile(_file, args) {
+      assert.deepEqual(args, ["api", path]);
+      throw Object.assign(new Error("process failed"), { stderr: "gh: Not Found (HTTP 404)\n" });
+    } });
+    await assert.rejects(client.getFullCiAttempt(runEvidence), path === endpoint
+      ? e => e.message === "process failed" && !(e instanceof RetiredJobsEvidence)
+      : RetiredJobsEvidence);
+  }
+});
+
+test("native failure remains actionable after the bounded scan of retired successes", async () => {
+  const newest = histRun(102, SHA_D, "success", T3);
+  const client = mockClient({ history: [newest, laterGreen, firstBad] });
+  const originalRead = client.getFullCiAttempt;
+  const requests = [];
+  client.getFullCiAttempt = async r => {
+    requests.push(r.id);
+    if (r.id === 102) throw new RetiredJobsEvidence("retired attempt");
+    return originalRead(r);
+  };
+  const r = await run({ client, scope, reconcile: true, historyPolicy: { frontier: "native-failure", budget: 1 },
+    proof: eraProof({ 100: { outcome: "failure" } }) });
+  assert.deepEqual(requests, [102, 100]);
+  assert.equal(r.actions.at(-1).type, "create");
 });
