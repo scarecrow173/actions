@@ -1,7 +1,7 @@
 // Generic CI failure Issue tracker and history reconciliation.
 // Adapted from scarecrow173/ruviform ci/tracker/tracker.mjs; keep issue marker compatibility.
 import { execFileSync } from "node:child_process";
-import type { ProofRun } from "../../shared/proof.js";
+import type { ProofRun } from "@scarecrow173/actions-core/proof";
 
 export interface TrackerScope {
   repo: string; workflow: string; workflowFile: string; branch: string;

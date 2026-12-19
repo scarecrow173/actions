@@ -1,7 +1,7 @@
 // Shared GitHub.com runner boundary. Never evaluate code from monitored runs.
 import { accessSync, constants, appendFileSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { createProof } from "./proof.js";
+import { createProof } from "./proof.ts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

@@ -2,12 +2,14 @@
   "compilerOptions": {
     "target": "ES2024",
     "module": "NodeNext",
-    "rootDir": "src",
+    "rootDir": "packages",
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
     "strict": true,
     "noEmit": true,
     "verbatimModuleSyntax": true,
     "forceConsistentCasingInFileNames": true,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts"]
+  "include": ["packages/*/src/**/*.ts"]
 }

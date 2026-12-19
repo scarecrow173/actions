@@ -7,15 +7,15 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "build": "npm run typecheck && node scripts/build-actions.mjs",
+    "build": "pnpm run typecheck && node scripts/build-actions.mjs",
     "build:check": "node scripts/build-actions.mjs --check",
-    "build:test": "tsc -p tsconfig.test.json",
-    "test": "npm run build:test && npm run build:check && node --test"
+    "test": "pnpm run typecheck && pnpm run build:check && node --test"
   },
   "devDependencies": {
     "@types/node": "24.19.5",
     "esbuild": "0.28.2",
     "typescript": "5.9.3",
     "yaml": "2.9.1"
-  }
+  },
+  "packageManager": "pnpm@11.25.0"
 }
