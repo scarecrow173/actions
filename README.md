@@ -5,10 +5,47 @@ Independent CI components for GitHub.com. Pin each repository reference to a rev
 | Action | Purpose | Caller permissions |
 | --- | --- | --- |
 | [`verify-checkout`](actions/verify-checkout/action.yml) | Compare the actual Git HEAD with the event and optional expected SHA. Outputs `actual-sha`. | No token; the checkout step normally needs `contents: read`. |
+| [`setup-ci-toolchain`](actions/setup-ci-toolchain/action.yml) | Install the declared locked tools once; optionally restore Cargo downloads. | Standard Actions cache; writes only in main Full CI verify jobs. |
+| [`compiler-cache`](actions/compiler-cache/action.yml) | Start the locked sccache daemon, verify its effective mode and stop it in the Action post hook. | Job-scoped Actions cache credentials only for the daemon; no deployment or repository secret is required. |
 | [`setup-gpui-linux-deps`](actions/setup-gpui-linux-deps/action.yml) | Install one supported Ubuntu dependency profile for GPUI. | No token; requires `sudo` and the Ubuntu archive configuration supplied by the runner. |
 | [`track-ci`](actions/track-ci/action.yml) | Reconcile at most one open CI failure issue per repository/workflow/branch. | `contents: read`, `actions: read`, `issues: read` for dry-run; `issues: write` to update. Requires `gh` (preinstalled on GitHub-hosted Ubuntu). |
 
 See [CI automation usage and profiles](docs/ci-automation.md) for caller examples and migration. Use trusted default-branch callers. The tracker defaults to dry-run and does not load product code, artifacts or caller scripts.
+
+## CI toolchain and compiler cache
+
+Call the toolchain action after an authenticated or anonymous checkout and its
+commit proof, once per job. Make the tool list explicit and pass `MISE_ENV: ci`
+in the caller when the tools are declared in `mise.ci.toml`.
+
+```yaml
+- uses: scarecrow173/actions/actions/setup-ci-toolchain@<full-commit-sha>
+  with:
+    tools: rust sccache
+    cache_save: "false"
+- uses: scarecrow173/actions/actions/compiler-cache@<full-commit-sha>
+  with:
+    mode: read-only
+```
+
+Use `restore_cargo_cache: "false"` in a Node-only job. Set `cargo_cache_suffix`
+only to match an existing Cargo cache layout. Cargo restore contains registry
+and git downloads, not build targets or credentials. Request `cache_save: "true"`
+only in the canonical `verify` and `verify-macos` jobs of a main
+`ci.yml` manual dispatch; other jobs can only restore. The standard mise cache
+is scoped by runner image, OS, architecture and the root configuration/lock
+files, not by tool subset. The canonical writer must install a superset of
+the tools consumers want to reuse. When a caller pins `mise_version`, pass the
+same version to its readers and writers. Cache restores do not replace the
+mandatory locked installation step or prove that Rustup's toolchain was cached.
+
+The compiler action exports a wrapper only after confirming the daemon mode.
+It tries a local cache or runs uncached when startup is unavailable.
+Do not mark the whole action `continue-on-error`: its post hook fails if
+an active remote read-only cache cannot prove its effective mode and zero
+successful writes. Main writer statistics are best effort. Set `disable: "true"`
+to skip the cache. If adopting from an existing namespace, pass that exact
+`namespace`, for example `audiolens-v1-Linux` in AudioLens.
 
 ## GPUI on Ubuntu
 
@@ -30,7 +67,7 @@ GitHub documents [workflow reuse](https://docs.github.com/en/actions/how-tos/reu
 
 ## Add or update an Action
 
-For a Node Action, create a private `packages/<id>` package named `@scarecrow173/action-<id>`, declare its workspace dependencies, and pair its `src/index.ts` with `actions/<id>/action.yml`, using `node24` and `main: dist/index.mjs`. The build discovers the pair without editing a central list. It supports a single Node entrypoint; add packaging and tests before introducing lifecycle hooks. For a shell composite, keep its script and `using: composite` manifest together. Add an offline test using the actual packaged entrypoint. Treat the public path, inputs, outputs, defaults and caller permissions as contracts.
+For a Node Action, create a private `packages/<id>` package named `@scarecrow173/action-<id>`, declare its workspace dependencies, and pair its `src/index.ts` with `actions/<id>/action.yml`, using `node24` and `main: dist/index.mjs`. The build discovers the pair without editing a central list. A post hook must run the same bundle with `post-if: always()` and an explicit lifecycle test. For a shell composite, keep its script and `using: composite` manifest together. Add an offline test using the actual packaged entrypoint. Treat the public path, inputs, outputs, defaults and caller permissions as contracts.
 
 On Linux with Node 24, Git, and the exact pnpm version in the root `packageManager` field:
 
