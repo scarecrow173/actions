@@ -54,8 +54,8 @@ function docs(path: string) {
 function adaptive(path: string) {
   return /^crates\/[A-Za-z0-9_.-]+\/[^]+$/.test(path) &&
     !/(?:^|\/)(?:\.cargo|\.github|ci|tools)(?:\/|$)/.test(path) &&
-    !/(?:^|\/)(?:Cargo\.lock|mise(?:\..+)?\.(?:toml|lock)|build\.rs)$/.test(path) &&
-    /(?:Cargo\.toml|\.(?:rs|toml|json|wgsl|snap|golden|wav|c|h|cpp))$/.test(path);
+    !/(?:^|\/)(?:build\.rs|fixtures?|goldens?)(?:\/|$)/.test(path) &&
+    path.endsWith(".rs");
 }
 export function classify(changes: readonly Change[]): Outcome {
   if (!changes.length) return full;

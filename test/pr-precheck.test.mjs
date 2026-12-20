@@ -35,7 +35,9 @@ test("safe file classifications and fail-full on unknown files", () => {
   assert.equal(classify([regular("crates/app/src/lib.rs")]).mode, "adaptive");
   for (const path of [".github/README.md", "docs/nested/AGENTS.md", "Cargo.toml", "mise.ci.toml", "ci/readme.md",
     "crates/app/fixtures/example.xyz", "crates/app/.cargo/config.toml", "crates/app/build.rs",
-    "crates/ruviform-test-support/README.md", "crates/ruviform-test/README.md", "README.txt"]) {
+    "crates/ruviform-test-support/README.md", "crates/ruviform-test/README.md", "README.txt",
+    "crates/app/Cargo.toml", "crates/app/tests/fixtures/helper.rs", "crates/app/src/data.json", "crates/app/ui/theme.toml",
+    "crates/app/ui/things.wgsl", "crates/app/tests/report.snap", "crates/app/tests/render.wav", "crates/app/src/native.cpp"]) {
     assert.equal(classify([regular(path)]).mode, "full", path);
   }
   assert.notEqual(classify([{ path: "README.md", oldMode: "100644", newMode: "100755" }]).mode, "skip");

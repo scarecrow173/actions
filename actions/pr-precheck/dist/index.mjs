@@ -48,7 +48,7 @@ function docs(path) {
   return /^(?:README|CHANGELOG|CONTRIBUTING)(?:\.[a-z]{2}(?:-[A-Za-z]{2})?)?\.md$/.test(path) || /^docs\/[^]+?\.(?:md|rst|adoc)$/.test(path) && !/(?:^|\/)(?:AGENTS|CLAUDE|SKILL)\.md$/.test(path);
 }
 function adaptive(path) {
-  return /^crates\/[A-Za-z0-9_.-]+\/[^]+$/.test(path) && !/(?:^|\/)(?:\.cargo|\.github|ci|tools)(?:\/|$)/.test(path) && !/(?:^|\/)(?:Cargo\.lock|mise(?:\..+)?\.(?:toml|lock)|build\.rs)$/.test(path) && /(?:Cargo\.toml|\.(?:rs|toml|json|wgsl|snap|golden|wav|c|h|cpp))$/.test(path);
+  return /^crates\/[A-Za-z0-9_.-]+\/[^]+$/.test(path) && !/(?:^|\/)(?:\.cargo|\.github|ci|tools)(?:\/|$)/.test(path) && !/(?:^|\/)(?:build\.rs|fixtures?|goldens?)(?:\/|$)/.test(path) && path.endsWith(".rs");
 }
 function classify(changes) {
   if (!changes.length) return full;

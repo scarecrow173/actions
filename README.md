@@ -71,11 +71,14 @@ Use `pr-precheck` after checking out and verifying GitHub's tested merge
 commit, including both immediate parents. Run it before tools and builds.
 It compares the merge with the verified base, not the unmerged PR branch.
 The JSON `changed_files` output is for callers to parse as data, not
-interpolate into shell code. `skip` is limited to known documentation paths;
-a crate-only change may use `adaptive`. Unrecognized files or unverifiable
-provenance fall back to `full`; merge groups always select `mq-full`. Crate
-Markdown selects `full` because it can be included in Rustdoc. A `skip`
-only bypasses the build; keep any repository-specific documentation checks.
+interpolate into shell code. The `skip` allowlist is root README, CHANGELOG
+and CONTRIBUTING Markdown (including locale suffixes) and prose under `docs/`
+(`.md`, `.rst`, `.adoc`, excluding agent instructions). Only changes to crate
+Rust sources may use `adaptive`; build scripts, manifests, fixtures and other
+assets use `full`, as does crate Markdown because Rustdoc can include it.
+Unknown files or unverifiable provenance also use `full`. Merge groups always
+select `mq-full`. A `skip` only bypasses the build; keep repository-specific
+documentation checks.
 
 The test-size check only warns. `allow-large-tests` or a nonempty
 `Test-Ratchet-Override: <reason>` line silences the warning, not the tests.
