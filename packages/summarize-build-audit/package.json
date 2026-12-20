@@ -1,0 +1,8 @@
+{
+  "name": "@scarecrow173/action-summarize-build-audit",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  }
+}

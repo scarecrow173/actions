@@ -33,6 +33,8 @@ importers:
         specifier: 1.9.1
         version: 1.9.1
 
+  packages/summarize-build-audit: {}
+
   packages/track-ci:
     dependencies:
       '@scarecrow173/actions-core':
