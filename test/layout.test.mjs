@@ -43,6 +43,11 @@ test("rejects wrong entry, unsupported runtime, and duplicate keys", () => {
   }
 });
 
+test("accepts a guaranteed post hook only through the already verified bundle", () => {
+  assert.equal(parseActionRuntime(node + "  post: dist/index.mjs\n  post-if: always()\n", "post"), "node24");
+  assert.throws(() => parseActionRuntime(node + "  post: dist/index.mjs\n", "post"), /entrypoints/);
+});
+
 test("rejects lifecycle entrypoints outside the single-bundle build contract", () => {
   for (const hook of ["pre", "post"])
     assert.throws(() => parseActionRuntime(node + "  " + hook + ": dist/hook.mjs\n", "extra"), /entrypoints/);

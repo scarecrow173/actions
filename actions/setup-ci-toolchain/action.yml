@@ -1,0 +1,67 @@
+name: Set up CI toolchain
+description: Install declared locked tools once with standard mise caching and optionally restore Cargo downloads.
+inputs:
+  tools:
+    description: Space-separated locked mise tool names or exact tool selectors.
+    required: true
+  cache_save:
+    description: Request cache writes from main Full CI verify or verify-macos only.
+    default: "false"
+  restore_cargo_cache:
+    description: Restore Cargo registry and git downloads. Use false in non-Rust jobs.
+    default: "true"
+  cargo_cache_suffix:
+    description: Optional separating suffix for the Cargo download cache.
+    default: ""
+  mise_version:
+    description: Optional exact mise version, included in the cache key for compatibility when supplied.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Validate CI toolchain inputs
+      id: options
+      shell: bash
+      env:
+        CI_TOOLS: ${{ inputs.tools }}
+        CI_CACHE_SAVE: ${{ inputs.cache_save }}
+        CI_RESTORE_CARGO: ${{ inputs.restore_cargo_cache }}
+        CI_CARGO_SUFFIX: ${{ inputs.cargo_cache_suffix }}
+        CI_MISE_VERSION: ${{ inputs.mise_version }}
+        CI_MISE_HASH: ${{ hashFiles('mise.toml', 'mise.lock', 'mise.ci.toml', 'mise.ci.lock') }}
+        CI_CARGO_HASH: ${{ hashFiles('Cargo.lock') }}
+        CI_RUNNER_OS: ${{ runner.os }}
+      run: bash "$GITHUB_ACTION_PATH/options.sh"
+    - name: Install locked mise tools
+      uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
+      env:
+        MISE_ENABLE_TOOLS: ${{ steps.options.outputs.enable_tools }}
+      with:
+        version: ${{ steps.options.outputs.mise_version }}
+        install: true
+        install_args: ${{ steps.options.outputs.install_args }}
+        cache: true
+        cache_key: ${{ steps.options.outputs.mise_cache_key }}
+        cache_save: ${{ steps.options.outputs.save == 'true' }}
+        cache_save_post: false
+        persist_github_token: false
+    - name: Restore Cargo downloads (read only)
+      if: inputs.restore_cargo_cache == 'true' && steps.options.outputs.save != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+        key: ${{ steps.options.outputs.cargo_cache_key }}
+        restore-keys: ${{ steps.options.outputs.cargo_cache_prefix }}
+    - name: Restore and save Cargo downloads (main Full CI)
+      if: inputs.restore_cargo_cache == 'true' && steps.options.outputs.save == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+        key: ${{ steps.options.outputs.cargo_cache_key }}
+        restore-keys: ${{ steps.options.outputs.cargo_cache_prefix }}

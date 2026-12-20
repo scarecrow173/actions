@@ -28,7 +28,10 @@ export function parseActionRuntime(manifest, filename) {
   }
   if (Object.hasOwn(runs, "using") && runs.using === "node24" &&
       Object.hasOwn(runs, "main") && runs.main === "dist/index.mjs") {
-    if (Object.hasOwn(runs, "pre") || Object.hasOwn(runs, "post"))
+    // A lifecycle hook can run the same reproducible bundle using GITHUB_STATE.
+    const samePost = runs.post === runs.main && runs["post-if"] === "always()";
+    if (Object.hasOwn(runs, "pre") ||
+        ((Object.hasOwn(runs, "post") || Object.hasOwn(runs, "post-if")) && !samePost))
       throw new Error(`${filename}: pre/post entrypoints need an explicit build and distribution contract`);
     return "node24";
   }

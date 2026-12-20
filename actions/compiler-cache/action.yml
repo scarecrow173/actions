@@ -1,0 +1,20 @@
+name: Start compiler cache
+description: Start a locked sccache daemon, then verify its mode and stop it at job exit.
+inputs:
+  mode:
+    description: auto, read-only, or read-write. Write mode is restricted to main Full CI.
+    default: auto
+  namespace:
+    description: Override the stable remote namespace. Defaults to the repository name, version and runner OS.
+    default: ""
+  disable:
+    description: true skips the compiler cache.
+    default: "false"
+outputs:
+  mode:
+    description: remote-read-only, remote-read-write, local, or not-run.
+runs:
+  using: node24
+  main: dist/index.mjs
+  post: dist/index.mjs
+  post-if: always()
