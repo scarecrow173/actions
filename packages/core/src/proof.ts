@@ -1,3 +1,5 @@
+import { assessObservedInventory, validateObservedInventory, type ObservedLeg } from "./proof-observed-inventory.ts";
+export type { ObservedLeg } from "./proof-observed-inventory.ts";
 import { selectGeneration } from "./proof-generations.ts";
 import { assessGenerationRows, validateGenerationProof } from "./proof-generation-verdict.ts";
 // Source lineage: Ruviform ci/provenance/full-ci.mjs, commit 05de5bafc822771cefcf24bf6d38685c8fa4ae57.
@@ -37,7 +39,7 @@ const REPO_RE = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,99}\/[a-zA-Z0-9_.-]{1,100}$/;
 const OPTIONAL_NOT_RUN = new Set(["cancelled", "abandoned", "skipped"]);
 const NEGATIVE = new Set(["failure", "skipped", "cancelled", "abandoned", "timed_out", "startup_failure"]);
 const STEP_FAILURE = new Set(["failure", "timed_out", "startup_failure"]);
-const FIELDS = new Set<PropertyKey>(["workflowFile", "checkoutStep", "requiredJobs", "optionalJobs", "optionalNotRunConclusions", "legacySummaryJobs", "jobEvidence", "generations", "successfulJobStartupFailure", "priorCheckoutInventory"]);
+const FIELDS = new Set<PropertyKey>(["workflowFile", "checkoutStep", "requiredJobs", "optionalJobs", "optionalNotRunConclusions", "legacySummaryJobs", "jobEvidence", "generations", "successfulJobStartupFailure", "priorCheckoutInventory", "observedCheckoutInventory"]);
 const PER_PAGE = 100;
 const MAX_PAGES = 10;
 
@@ -123,8 +125,17 @@ export function validateProofProfile(raw: unknown) {
   const holdStartup = input.successfulJobStartupFailure === "hold";
   const generations = input.generations === undefined ? undefined :
     validateGenerationProof(input.generations, requiredJobs, input.checkoutStep, jobEvidence);
+  const signals = generations?.generations.signals ?? [];
+  const observedCheckoutInventory = input.observedCheckoutInventory === undefined ? undefined :
+    validateObservedInventory(input.observedCheckoutInventory, Object.freeze({
+      steps: Object.freeze([input.checkoutStep, ...(priorCheckoutInventory ? [priorCheckoutInventory.checkoutStep] : []),
+        ...signals.filter(s => s.kind === "step").map(s => s.name)]),
+      jobs: Object.freeze([...legacySummaryJobs, ...signals.filter(s => s.kind === "job").map(s => s.name)]),
+      generations: Object.freeze(generations?.generations.eras.map(era => era.id) ?? []),
+    }));
   return Object.freeze({ holdStartup, generations, priorCheckoutInventory, workflowFile: input.workflowFile, checkoutStep: input.checkoutStep, requiredJobs,
-    optionalJobs, optionalNotRunConclusions, legacySummaryJobs, jobEvidence });
+    optionalJobs, optionalNotRunConclusions, legacySummaryJobs, jobEvidence,
+    ...(observedCheckoutInventory === undefined ? {} : {observedCheckoutInventory}) });
 }
 
 const validId = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
@@ -210,7 +221,7 @@ export function createProof(raw: unknown) {
     const selection = profile.generations ? selectGeneration(profile.generations.generations, exact) : undefined;
     const expected = selection?.kind === "selected" ? selection.era.requiredJobs : currentNames;
     // With a versioned inventory even a complete rerun must not mask mixed checkout generations.
-    const uncertain = !!prior || selection?.kind === "unmarked" ||
+    const uncertain = !!prior || !!profile.observedCheckoutInventory || selection?.kind === "unmarked" ||
       (selection?.kind === "mixed" && profile.generations?.mixedHistory === "always-read-history");
     if (run.attempt > 1 && (uncertain || exact.some(isOptionalNotRun) || expected.some((name) => !exact.some((j) => j.name === name)))) {
       const all = await readJobs(requestPage, path + "/jobs?filter=all");
@@ -219,7 +230,7 @@ export function createProof(raw: unknown) {
       if (current.size !== exact.length || exact.some((j) => !sameJob(current.get(j.name), j))) {
         throw new Error("CI attempt and all-attempt views disagree");
       }
-      if (prior && new Set(all.map(j => j.run_attempt)).size !== run.attempt) {
+      if ((prior || profile.observedCheckoutInventory) && new Set(all.map(j => j.run_attempt)).size !== run.attempt) {
         throw new Error("versioned CI inventory lacks a prior attempt");
       }
       rows = all;
@@ -241,7 +252,7 @@ export function createProof(raw: unknown) {
 
   function assess(run: ProofRun, rows: ProofJob[]): {
     outcome: ProofOutcome | "legacy-cover"; reasons: string[]; jobs: ProofJob[];
-    notRun: string[]; declaredNotRun: string[]; generation?: string; historical?: boolean;
+    notRun: string[]; declaredNotRun: string[]; generation?: string; historical?: boolean; observedLeg?: ObservedLeg;
   } {
     const notRun: string[] = [];
     const declaredNotRun: string[] = [];
@@ -250,6 +261,10 @@ export function createProof(raw: unknown) {
       verifyScope(rows, run, false);
     } catch (error) {
       return { outcome: "unverified" as const, reasons: [error instanceof Error ? error.message : String(error)], notRun, declaredNotRun, jobs: [] };
+    }
+    if (profile.observedCheckoutInventory) {
+      const packed = assessObservedInventory(run, rows, profile.observedCheckoutInventory);
+      if (packed) return { ...packed, notRun, declaredNotRun };
     }
     if (profile.generations) {
       const result = assessGenerationRows(run, rows, profile.generations);

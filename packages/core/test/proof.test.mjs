@@ -360,3 +360,76 @@ for (const prior of [true, false]) {
     }
   });
 }
+
+const PACKED = {
+  generation: "v3",
+  checkoutStep: "Attest packed checkout",
+  requiredJobs: config.requiredJobs,
+  observedJob: config.optionalJobs[0],
+  markers: config.requiredJobs.map(job => ({ job, step: "Execute retained verification" })),
+};
+const packedProfile = () => createProof({ ...config, observedCheckoutInventory: PACKED });
+const step = (name, conclusion = "success") => ({ name, status: "completed", conclusion });
+const packedRows = (attempt = 1) => [...PACKED.requiredJobs, PACKED.observedJob].map((name, index) =>
+  job(name, attempt * 100 + index, {
+    run_attempt: attempt, steps: [step(PACKED.checkoutStep), step("Execute retained verification")],
+  }));
+
+test("observed inventory opt-in requires exact, independent and bounded roles and steps", () => {
+  for (const change of [
+    { generation: "mixed" }, { checkoutStep: config.checkoutStep },
+    { observedJob: PACKED.requiredJobs[0] }, { observedJob: "old-aggregate" },
+    { markers: [] }, { markers: [PACKED.markers[0], PACKED.markers[0]] },
+    { markers: [PACKED.markers[0], { job: PACKED.observedJob, step: "wrong" }] },
+  ]) assert.throws(() => validateProofProfile({ ...config, observedCheckoutInventory: { ...PACKED, ...change } }), TypeError);
+  assert.ok(Object.isFrozen(packedProfile().profile.observedCheckoutInventory.markers));
+});
+
+test("only concrete, current Mac failure explains a red aggregate after exact packed proof", () => {
+  const p = packedProfile();
+  const red = { ...run, conclusion: "failure" };
+  const rows = packedRows();
+  const observer = rows.at(-1);
+  for (const conclusion of ["failure", "timed_out", "cancelled", "abandoned", "skipped"]) {
+    Object.assign(observer, { conclusion, steps: [] });
+    const yes = p.assess(run, rows);
+    assert.equal(yes.outcome, "verified");
+    assert.equal(yes.observedLeg.conclusion, conclusion);
+    assert.equal(p.assess(red, rows).outcome, ["failure", "timed_out"].includes(conclusion) ? "verified" : "unverified");
+  }
+  assert.equal(p.assess(run, rows.slice(0, -1)).observedLeg.conclusion, "missing");
+  assert.equal(p.assess(red, rows.slice(0, -1)).outcome, "unverified");
+  const current = { ...red, attempt: 2 };
+  Object.assign(observer, { conclusion: "failure", steps: [] });
+  assert.equal(p.assess(current, [...rows, ...packedRows(2).slice(0, -1)]).outcome, "unverified");
+  Object.assign(observer, { conclusion: "success", steps: [step(PACKED.checkoutStep), step("Underlying failure", "failure")] });
+  assert.equal(p.assess(red, rows).observedLeg.conclusion, "failure");
+  assert.equal(p.assess(red, rows).outcome, "unverified");
+});
+
+test("packed required scope and step evidence are fail-closed", () => {
+  const p = packedProfile();
+  const rows = packedRows();
+  assert.equal(p.assess(run, rows).outcome, "verified");
+  assert.equal(p.assess(run, rows.slice(1)).outcome, "failure");
+  assert.equal(p.assess(run, [...rows, job("unexpected", 500, { steps: [] })]).outcome, "failure");
+  for (const steps of [[], [step(PACKED.checkoutStep)], [step(PACKED.checkoutStep), step("Execute retained verification", "skipped")],
+      [step(PACKED.checkoutStep), step("Execute retained verification"), step("Execute retained verification")]]) {
+    assert.equal(p.assess(run, [{ ...rows[0], steps }, ...rows.slice(1)]).outcome, "failure");
+  }
+});
+
+test("new history opt-in retains historical Mac semantics and detects mixed attempts", async () => {
+  const p = packedProfile();
+  const past = ok();
+  assert.deepEqual(p.assess(run, past), proof.assess(run, past));
+  past.at(-1).conclusion = "failure";
+  assert.deepEqual(p.assess({ ...run, conclusion: "failure" }, past), proof.assess({ ...run, conclusion: "failure" }, past));
+  const target = { ...run, attempt: 2 };
+  const exact = packedRows(2);
+  const mixed = fake(target, { exact, history: [...past, ...exact] });
+  const read = await p.readAttempt(mixed.request, repo, target);
+  assert.equal(p.assess(target, read).outcome, "unverified");
+  assert.match(p.assess(target, read).reasons.join(), /mixed/);
+  await assert.rejects(p.readAttempt(fake(target, { exact, history: exact }).request, repo, target), /prior attempt/);
+});

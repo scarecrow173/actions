@@ -2064,3 +2064,85 @@ test("opt-in contradictory startup evidence: no writes on event or reconciliatio
     }
   }
 });
+
+const PACKED_INVENTORY = {
+  generation: "v3", checkoutStep: "Confirm packed revision", requiredJobs: ["compile", "system-test"],
+  observedJob: "platform-preview", markers: [{job: "compile", step: "Compile actual targets"}, {job: "system-test", step: "Run system tests"}],
+};
+const check = (name, conclusion = "success") => ({ name, status: "completed", conclusion });
+const packedProof = createProof({ workflowFile: scope.workflowFile, checkoutStep: CHECKOUT_STEP, requiredJobs: REQUIRED_JOBS,
+  optionalJobs: OPTIONAL_JOBS, legacySummaryJobs: ["ci-summary"], optionalNotRunConclusions: ["cancelled", "skipped"],
+  observedCheckoutInventory: PACKED_INVENTORY });
+const packedAttempt = (macConclusion = "failure") => [
+  ...PACKED_INVENTORY.markers.map(({job, step}) => ({ name: job, conclusion: "success",
+    steps: [check(PACKED_INVENTORY.checkoutStep), check(step)] })),
+  {name: "platform-preview", conclusion: macConclusion, steps: []},
+];
+
+for (const frontier of [undefined, "proof", "native-failure"]) {
+  const historyPolicy = frontier && { frontier };
+  test("tracker " + frontier + " ignores positively proven packed mac-only failure without masking required or legacy failure", async () => {
+    const row = histRun(200, SHA_B, "failure", T2);
+    const packed = packedAttempt();
+    const client = mockClient({ history: [row], attemptJobs: { 200: packed } });
+    const observed = await run({ scope, client, reconcile: true, proof: packedProof, historyPolicy });
+    assert.equal(observed.effective.kind, "success");
+    assert.equal(observed.effective.run.rawConclusion, "failure");
+    assert.equal(observed.effective.run.observedLeg.conclusion, "failure");
+    assert.equal(observed.actions[0].type, "noop");
+    assert.ok(!client.calls.includes("createIssue"));
+
+    const incomplete = mockClient({ history: [row], attemptJobs: { 200: packed.slice(1) } });
+    const requiredRed = await run({ scope, client: incomplete, reconcile: true, proof: packedProof, historyPolicy });
+    assert.equal(requiredRed.effective.kind, "failure");
+    assert.equal(requiredRed.actions[0].type, "create");
+
+    const historicalFailed = proofJobs();
+    historicalFailed.at(-1).conclusion = "failure";
+    const native = mockClient({ history: [row], attemptJobs: { 200: historicalFailed } });
+    const legacy = await run({ scope, client: native, reconcile: true, proof: packedProof, historyPolicy });
+    assert.equal(legacy.effective.kind, "failure");
+    assert.equal(legacy.actions[0].type, "create");
+  });
+
+  test("tracker " + frontier + " holds packed mixed or unexplained evidence without Issue writes", async () => {
+    const row = histRun(200, SHA_B, "failure", T2);
+    const legacy = mockClient({ history: [row], attemptJobs: { 200: [
+      ...packedAttempt(), { name: "pack", conclusion: "success", steps: [check(CHECKOUT_STEP)] },
+    ] } });
+    const mixed = await run({ scope, client: legacy, reconcile: true, proof: packedProof, historyPolicy });
+    assert.equal(mixed.actions[0].reason, "packed-ci-proof:held");
+    assert.ok(!legacy.calls.includes("createIssue"));
+
+    const client = mockClient({ history: [row, histRun(150, SHA_A, "failure", T1)], attemptJobs: { 200: packedAttempt("skipped") } });
+    const result = await run({ scope, client, reconcile: true, proof: packedProof, historyPolicy });
+    assert.equal(result.actions[0].reason, "packed-ci-proof:held");
+    assert.ok(!client.calls.includes("createIssue"));
+  });
+}
+
+test("native-failure frontier proves an older raw red even when a newer green has divergent ancestry", async () => {
+  const old = histRun(200, SHA_B, "failure", T2);
+  const newest = histRun(300, SHA_C, "success", T3);
+  const historyPolicy = { frontier: "native-failure" };
+  const clientFor = (olderRows) => mockClient({
+    history: [newest, old],
+    compareMap: { [SHA_B + "..." + SHA_C]: "diverged" },
+    attemptJobs: { 200: olderRows, 300: packedAttempt("skipped") },
+  });
+
+  const observed = clientFor(packedAttempt());
+  const noWrite = await run({ scope, client: observed, reconcile: true, proof: packedProof, historyPolicy });
+  assert.equal(noWrite.effective.kind, "success");
+  assert.deepEqual(observed.proofCalls, [300, 200]);
+  assert.equal(noWrite.actions[0].type, "noop");
+  assert.ok(!observed.calls.includes("createIssue"));
+
+  const requiredRed = packedAttempt();
+  requiredRed[0].conclusion = "failure";
+  const genuine = clientFor(requiredRed);
+  const created = await run({ scope, client: genuine, reconcile: true, proof: packedProof, historyPolicy });
+  assert.deepEqual(genuine.proofCalls, [300, 200]);
+  assert.equal(created.actions[0].type, "create");
+  assert.equal(created.actions[0].state.failure.runId, 200);
+});
