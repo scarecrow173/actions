@@ -1,7 +1,7 @@
 // Generic CI failure Issue tracker and history reconciliation.
 // Adapted from scarecrow173/ruviform ci/tracker/tracker.mjs; keep issue marker compatibility.
 import { execFileSync } from "node:child_process";
-import type { ProofRun } from "@scarecrow173/actions-core/proof";
+import type { ObservedLeg, ProofRun } from "@scarecrow173/actions-core/proof";
 
 export interface TrackerScope {
   repo: string; workflow: string; workflowFile: string; branch: string;
@@ -27,6 +27,7 @@ type AnyRun = RunKey & {
   event?: unknown; branch?: unknown; repo?: unknown; status?: unknown; pending?: boolean;
   startedAt?: string | null; src?: string; fullCiVerification?: string; proofGeneration?: string;
   optionalNotRunJobs?: readonly string[]; declaredNotRunJobs?: readonly string[];
+  observedLeg?: ObservedLeg; rawConclusion?: string | null;
 };
 type FullRun = AnyRun & { id: number; sha: string; attempt: number };
 type Candidate = { kind: RunKind; run: AnyRun };
@@ -37,7 +38,8 @@ type Classification =
   | { kind: RunKind; reason?: never; run: FullRun };
 type Job = { name?: unknown; conclusion?: unknown };
 type Issue = { pull_request?: unknown; number?: number; body?: unknown };
-type Verification = { outcome: string; historical?: boolean; generation?: string; jobs?: readonly Job[]; reasons?: readonly string[]; notRun?: readonly string[]; declaredNotRun?: readonly string[] };
+type Verification = { outcome: string; historical?: boolean; generation?: string; jobs?: readonly Job[]; reasons?: readonly string[]; notRun?: readonly string[]; declaredNotRun?: readonly string[];
+  observedLeg?: ObservedLeg };
 export type TrackerHistoryPolicy = Readonly<{
   frontier: "proof" | "native-failure";
   budget: number;
@@ -57,7 +59,7 @@ export function validateTrackerHistoryPolicy(raw: unknown): TrackerHistoryPolicy
 }
 
 export interface TrackerProof<Attempt = unknown> {
-  profile: { workflowFile: string };
+  profile: { workflowFile: string; observedCheckoutInventory?: { generation: string } };
   readAttempt(request: (path: string) => unknown, repo: string, run: ProofRun): Promise<Attempt>;
   assess(run: ProofRun, attempt: Attempt): Verification;
 }
@@ -1170,6 +1172,29 @@ export async function run<Attempt>({ payload, client, scope: inputScope, proof, 
     return compared.get(key)!;
   };
   const storedFailure = mergedState?.failure;
+  const packedGeneration = proof.profile.observedCheckoutInventory?.generation;
+  const isPacked = (v: Verification) => packedGeneration !== undefined && v.generation === packedGeneration;
+  const reflect = (c: Candidate, v: Verification) => {
+    c.run.fullCiVerification = v.outcome;
+    if (v.generation !== undefined) c.run.proofGeneration = v.generation;
+    if (v.notRun?.length) c.run.optionalNotRunJobs = v.notRun;
+    if (v.declaredNotRun?.length) c.run.declaredNotRunJobs = v.declaredNotRun;
+    if (v.observedLeg != null) c.run.observedLeg = v.observedLeg;
+  };
+  const acceptPackedSuccess = (c: Candidate, v: Verification) => {
+    if (!isPacked(v) || v.outcome !== "verified" || c.kind !== "failure") return false;
+    // The original workflow result remains visible in the report. Only
+    // exact current-attempt required proof may reclassify this candidate.
+    c.run.rawConclusion = c.run.conclusion ?? null;
+    c.run.conclusion = "success";
+    c.kind = "success";
+    return true;
+  };
+  const markUnknown = (c: Candidate) => {
+    c.kind = "unknown";
+    c.run.conclusion = null;
+    unknownEvidence.push({ kind: "unknown", run: c.run });
+  };
   const needsProof = (c: Newest | Candidate | null) => c != null && c.run.src !== "marker" &&
     ["success", "failure"].includes(c.kind) && c.run.conclusion === c.kind &&
     !fullCiProofs.has(proofKey(c.run)) &&
@@ -1179,7 +1204,7 @@ export async function run<Attempt>({ payload, client, scope: inputScope, proof, 
   if (historyPolicy) {
     const records = evidence.filter(c => c.run.src === "history").sort((a, b) => compareSortKey(b.run, a.run));
     const rawFailures = records.filter(c => c.kind === "failure");
-    const latestRawFailure = rawFailures[0];
+    let latestRawFailure: Candidate | undefined = rawFailures[0];
     const coverRuns: Candidate[] = [];
     const processed = new Set<Candidate>();
     let failureBoundary: Candidate | undefined;
@@ -1217,18 +1242,12 @@ export async function run<Attempt>({ payload, client, scope: inputScope, proof, 
       c.kind = "operational";
       c.run.conclusion = "neutral";
     };
-    const markUnknown = (c: Candidate) => {
-      c.kind = "unknown";
-      c.run.conclusion = null;
-      unknownEvidence.push({ kind: "unknown", run: c.run });
-    };
-    const reflect = (c: Candidate, v: Verification) => {
-      c.run.fullCiVerification = v.outcome;
-      if (v.generation !== undefined) c.run.proofGeneration = v.generation;
-      if (v.notRun?.length) c.run.optionalNotRunJobs = v.notRun;
-      if (v.declaredNotRun?.length) c.run.declaredNotRunJobs = v.declaredNotRun;
-    };
     for (const c of records) {
+      // With observed-inventory opt-in only, read a decisive raw failure
+      // before treating it as authoritative. Keep old native failures as
+      // raw failures unless the explicitly selected packed policy applies.
+      const maybePackedRed = historyPolicy.frontier === "native-failure" && packedGeneration !== undefined &&
+        c === latestRawFailure && needsProof(c);
       if (historyPolicy.frontier === "proof") {
         if (failureBoundary && compareRunOrder(c.run, refOf(failureBoundary.run)) === "stale") break;
         if (storedFailure && compareRunOrder(c.run, storedFailure) === "stale") break;
@@ -1241,13 +1260,13 @@ export async function run<Attempt>({ payload, client, scope: inputScope, proof, 
         }
         if (c.kind === "success" && verified && compareRunOrder(verified.run, refOf(c.run)) === "newer") continue;
       } else {
-        if (c.kind !== "success" ||
-            (latestRawFailure && compareRunOrder(c.run, refOf(latestRawFailure.run)) !== "newer")) continue;
+        if (!maybePackedRed && (c.kind !== "success" ||
+            (latestRawFailure && compareRunOrder(c.run, refOf(latestRawFailure.run)) !== "newer"))) continue;
       }
       if (inspected++ >= historyPolicy.budget) {
         // A bounded search for a positive proof cannot erase an already
         // admitted native negative. Do not read additional green rows.
-        if (historyPolicy.frontier === "native-failure") break;
+        if (historyPolicy.frontier === "native-failure" && !maybePackedRed) break;
         result.effective = pickNewest(evidence);
         result.actions = result.applied = [{ type: "noop", reason: "full-ci-proof-budget:held" }];
         return result;
@@ -1255,6 +1274,9 @@ export async function run<Attempt>({ payload, client, scope: inputScope, proof, 
       const v = await assessCandidate(c);
       processed.add(c);
       reflect(c, v);
+      if (maybePackedRed && !isPacked(v)) break; // preserve the historical native-failure frontier
+      const promoted = acceptPackedSuccess(c, v);
+      if (promoted && maybePackedRed) latestRawFailure = rawFailures.find(row => row.kind === "failure");
       if (v.outcome === "verified" && c.kind === "success") verified ??= c;
       else if (v.outcome === "failure") {
         c.kind = "failure";
@@ -1266,12 +1288,12 @@ export async function run<Attempt>({ payload, client, scope: inputScope, proof, 
         }
         if (c.kind === "failure") failureBoundary = c;
       }
-      else if (v.outcome === "unknown" && historyPolicy.frontier === "proof") markUnknown(c);
+      else if (v.outcome === "unknown" && historyPolicy.frontier === "proof" || isPacked(v) && v.outcome === "unverified") markUnknown(c);
       else {
         if (v.outcome === "legacy-cover") coverRuns.push(c);
         neutral(c);
       }
-      if (historyPolicy.frontier === "native-failure" && v.outcome !== "retired-proof") break;
+      if (historyPolicy.frontier === "native-failure" && !promoted && v.outcome !== "retired-proof") break;
     }
     for (const c of records) {
       if (processed.has(c)) continue;
@@ -1300,8 +1322,16 @@ export async function run<Attempt>({ payload, client, scope: inputScope, proof, 
       fullCiProofs.set(key, verification);
       for (const c of evidence) {
         if (c.run.id !== id || c.run.attempt !== attempt || c.run.src === "marker") continue;
-        c.run.fullCiVerification = verification.outcome;
-        if (verification.notRun?.length) c.run.optionalNotRunJobs = verification.notRun;
+        if (isPacked(verification)) reflect(c, verification);
+        else {
+          c.run.fullCiVerification = verification.outcome;
+          if (verification.notRun?.length) c.run.optionalNotRunJobs = verification.notRun;
+        }
+        if (acceptPackedSuccess(c, verification)) continue;
+        if (isPacked(verification) && verification.outcome === "unverified") {
+          markUnknown(c);
+          continue;
+        }
         if (verification.outcome === "failure") {
           c.kind = "failure";
           c.run.conclusion = "failure";
@@ -1376,6 +1406,11 @@ export async function run<Attempt>({ payload, client, scope: inputScope, proof, 
   const newest = pickNewest(evidence);
   const newestFailure = pickNewest(evidence.filter((c) => c.kind === "failure"));
   result.effective = newest;
+  if (packedGeneration !== undefined && newest?.run.proofGeneration === packedGeneration &&
+      newest.run.fullCiVerification === "unverified") {
+    result.actions = result.applied = [{ type: "noop", reason: "packed-ci-proof:held" }];
+    return result;
+  }
 
   // main head is diagnostic on most paths but REQUIRED evidence for a
   // close: its absence must never produce a close.
