@@ -1516,11 +1516,11 @@ function isHttp404(error) {
 function makeGhClient({ repo, proof, gh = "gh", execFile = execFileSync } = {}) {
   assertRepo(repo);
   if (!proof || typeof proof.readAttempt !== "function") throw new Error("proof.readAttempt is required");
-  function api(args) {
-    return execFile(gh, ["api", ...args], { encoding: "utf8" });
+  function api(args, maxBuffer) {
+    return execFile(gh, ["api", ...args], { encoding: "utf8", ...maxBuffer !== void 0 ? { maxBuffer } : {} });
   }
-  function apiJson(args) {
-    return JSON.parse(api(args));
+  function apiJson(args, maxBuffer) {
+    return JSON.parse(api(args, maxBuffer));
   }
   function apiJsonLines(args) {
     return api(args).split("\n").filter((l) => l.trim() !== "").map((l) => JSON.parse(l));
@@ -1547,7 +1547,7 @@ function makeGhClient({ repo, proof, gh = "gh", execFile = execFileSync } = {}) 
       const endpoint = `repos/${repo}/actions/workflows/${encodeURIComponent(workflowFile)}/runs`;
       const read = (page, filtered2) => {
         const branchFilter = filtered2 ? `branch=${encodeURIComponent(branch)}&` : "";
-        const out = apiJson([`${endpoint}?${branchFilter}per_page=${HISTORY_PAGE_SIZE}&page=${page}`]);
+        const out = apiJson([`${endpoint}?${branchFilter}per_page=${HISTORY_PAGE_SIZE}&page=${page}`], 8 * 1024 * 1024);
         if (!Number.isSafeInteger(out?.total_count) || out.total_count < 0 || !Array.isArray(out.workflow_runs)) {
           throw new Error(`run history page ${page} has invalid total_count or workflow_runs`);
         }

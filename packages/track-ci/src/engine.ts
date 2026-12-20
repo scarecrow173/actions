@@ -98,7 +98,7 @@ export interface TrackerClient<Attempt = unknown> {
   addComment(number: number, body: string): Promise<unknown>;
   closeIssue(number: number): Promise<unknown>;
 }
-export type GhExecFile = (file: string, args: string[], options: { encoding: "utf8" }) => string;
+export type GhExecFile = (file: string, args: string[], options: { encoding: "utf8"; maxBuffer?: number }) => string;
 
 
 
@@ -1515,11 +1515,11 @@ export function makeGhClient<Attempt>({ repo, proof, gh = "gh", execFile = execF
 } = {}): TrackerClient<Attempt> {
   assertRepo(repo);
   if (!proof || typeof proof.readAttempt !== "function") throw new Error("proof.readAttempt is required");
-  function api(args: string[]) {
-    return execFile(gh, ["api", ...args], { encoding: "utf8" });
+  function api(args: string[], maxBuffer?: number) {
+    return execFile(gh, ["api", ...args], { encoding: "utf8", ...(maxBuffer !== undefined ? { maxBuffer } : {}) });
   }
-  function apiJson<T>(args: string[]): T {
-    return JSON.parse(api(args));
+  function apiJson<T>(args: string[], maxBuffer?: number): T {
+    return JSON.parse(api(args, maxBuffer));
   }
   function apiJsonLines<T>(args: string[]): T[] {
     return api(args)
@@ -1553,7 +1553,9 @@ export function makeGhClient<Attempt>({ repo, proof, gh = "gh", execFile = execF
       const endpoint = `repos/${repo}/actions/workflows/${encodeURIComponent(workflowFile)}/runs`;
       const read = (page: number, filtered: boolean) => {
         const branchFilter = filtered ? `branch=${encodeURIComponent(branch)}&` : "";
-        const out = apiJson<{total_count: number; workflow_runs: RawRun[]}>([`${endpoint}?${branchFilter}per_page=${HISTORY_PAGE_SIZE}&page=${page}`]);
+        // A page of 100 real workflow runs can exceed Node's 1 MiB default.
+        // Keep a finite per-page ceiling; never parse a truncated page.
+        const out = apiJson<{total_count: number; workflow_runs: RawRun[]}>([`${endpoint}?${branchFilter}per_page=${HISTORY_PAGE_SIZE}&page=${page}`], 8 * 1024 * 1024);
         if (!Number.isSafeInteger(out?.total_count) || out.total_count < 0 || !Array.isArray(out.workflow_runs)) {
           throw new Error(`run history page ${page} has invalid total_count or workflow_runs`);
         }
