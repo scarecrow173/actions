@@ -1,0 +1,12 @@
+name: Inspect PR change scope
+description: Verify the tested PR merge, classify its change scope and warn on test growth without blocking.
+outputs:
+  skip:
+    description: true only for a trusted, nonempty docs-only diff.
+  mode:
+    description: skip, adaptive, full or mq-full.
+  changed_files:
+    description: JSON array of changed paths for the tested merge.
+runs:
+  using: node24
+  main: dist/index.mjs
