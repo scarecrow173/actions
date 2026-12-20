@@ -1869,14 +1869,14 @@ test("truncated authoritative history prevents even potential Issue recovery", a
 });
 
 test("transport rejects changed total, duplicate or invalid Run IDs, dropped and changing head pages", async () => {
-  const firstPage = Array.from({ length: 100 }, (_, i) => ({ id: i + 1 }));
+  const firstPage = Array.from({ length: 50 }, (_, i) => ({ id: i + 1 }));
   const sample = [
-    [({ page }) => page === 1 ? { total_count: 101, workflow_runs: firstPage } :
-      { total_count: 100, workflow_runs: [] }, /incomplete/],
-    [({ page }) => ({ total_count: 101, workflow_runs: page === 1 ? firstPage : [{ id: 100 }] }), /duplicate/],
+    [({ page }) => page === 1 ? { total_count: 51, workflow_runs: firstPage } :
+      { total_count: 50, workflow_runs: [] }, /incomplete/],
+    [({ page }) => ({ total_count: 51, workflow_runs: page === 1 ? firstPage : [{ id: 50 }] }), /duplicate/],
     [() => ({ total_count: 1, workflow_runs: [{ id: 0 }] }), /missing/],
     [() => ({ workflow_runs: [] }), /invalid total_count/],
-    [({ page }, call) => ({ total_count: 101, workflow_runs: page === 2 ? [{ id: 101 }] :
+    [({ page }, call) => ({ total_count: 51, workflow_runs: page === 2 ? [{ id: 51 }] :
       call === 3 ? [{ id: 1, run_attempt: 2 }, ...firstPage.slice(1)] : firstPage }), /head changed/],
   ];
   for (const [response, expected] of sample) {
@@ -1896,9 +1896,24 @@ test("1,000-result filtered history falls back to full workflow pagination and r
   const rows = await client.getRunHistory(scope);
   assert.equal(rows.length, total);
   assert.equal(rows.at(-1).id, 1001);
-  assert.equal(calls.length, 13);
+  assert.equal(calls.length, 23); // filtered probe, 21 pages, one head recheck
+  assert.ok(calls.every(({ pageSize }) => pageSize === 50));
   assert.equal(calls[0].branch, "main");
   assert.ok(calls.slice(1).every(({ branch }) => branch === null));
+});
+
+test("request only the pages needed for the advertised total, then recheck multi-page history", async () => {
+  for (const total of [0, 1, 49, 50, 51, 99, 100, 101, 3_000]) {
+    const { client, calls } = historyTransport(({ page, pageSize }) => {
+      const start = (page - 1) * pageSize;
+      return { total_count: total, workflow_runs: Array.from({ length: Math.min(pageSize, total - start) },
+        (_, i) => ({ id: start + i + 1 })) };
+    });
+    assert.equal((await client.getRunHistory(scope)).length, total);
+    const pages = Array.from({ length: Math.max(1, Math.ceil(total / 50)) }, (_, i) => i + 1);
+    assert.deepEqual(calls.map(c => c.page), [...(total >= 1_000 ? [1] : []), ...pages, ...(pages.length > 1 ? [1] : [])]);
+    assert.ok(calls.every(c => c.pageSize === 50));
+  }
 });
 
 test("large history holds at the explicit bound without reading unbounded pages", async () => {
