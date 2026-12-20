@@ -108,8 +108,10 @@ export const TRACKER_LABEL = "ci-failure";
 export const LABEL_COLOR = "d93f0b";
 export const MARKER_TAG = "ci-issue-tracker";
 export const HISTORY_LIMIT = 10;
-export const HISTORY_PAGE_SIZE = 100;
-export const MAX_HISTORY_PAGES = 30;
+// Size each GitHub response independently of the total history we can verify.
+export const HISTORY_PAGE_SIZE = 50;
+const MAX_HISTORY_RUNS = 3_000;
+export const MAX_HISTORY_PAGES = Math.ceil(MAX_HISTORY_RUNS / HISTORY_PAGE_SIZE);
 const FILTERED_HISTORY_CAP = 1000;
 
 // The default events are push and workflow_dispatch. A caller can opt into another event.
@@ -1553,7 +1555,7 @@ export function makeGhClient<Attempt>({ repo, proof, gh = "gh", execFile = execF
       const endpoint = `repos/${repo}/actions/workflows/${encodeURIComponent(workflowFile)}/runs`;
       const read = (page: number, filtered: boolean) => {
         const branchFilter = filtered ? `branch=${encodeURIComponent(branch)}&` : "";
-        // A page of 100 real workflow runs can exceed Node's 1 MiB default.
+        // Even a small page of large Run records may exceed Node's default.
         // Keep a finite per-page ceiling; never parse a truncated page.
         const out = apiJson<{total_count: number; workflow_runs: RawRun[]}>([`${endpoint}?${branchFilter}per_page=${HISTORY_PAGE_SIZE}&page=${page}`], 8 * 1024 * 1024);
         if (!Number.isSafeInteger(out?.total_count) || out.total_count < 0 || !Array.isArray(out.workflow_runs)) {
@@ -1568,8 +1570,8 @@ export function makeGhClient<Attempt>({ repo, proof, gh = "gh", execFile = execF
         first = read(1, filtered);
       }
       const total = first.total_count;
-      if (total > HISTORY_PAGE_SIZE * MAX_HISTORY_PAGES) {
-        throw new Error(`run history exceeded the safe ${HISTORY_PAGE_SIZE * MAX_HISTORY_PAGES}-run pagination limit; Issue changes held`);
+      if (total > MAX_HISTORY_RUNS) {
+        throw new Error(`run history exceeded the safe ${MAX_HISTORY_RUNS}-run pagination limit; Issue changes held`);
       }
       const runs: RawRun[] = [];
       const seen = new Set();

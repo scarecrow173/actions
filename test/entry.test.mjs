@@ -116,7 +116,7 @@ test("distributed "+frontier+" tracker cannot close from cover-only evidence; "+
    steps:[{name:stepName,status:"completed",conclusion:"success"}]}]});
  const api=new Map([
   ["repos/"+repo+"/issues?labels=ci-failure&state=open&per_page=100", {number:7,body}],
-  ["repos/"+repo+"/actions/workflows/quality.yml/runs?branch=trunk&per_page=100&page=1",{total_count:2,workflow_runs:[fresh,old]}],
+  ["repos/"+repo+"/actions/workflows/quality.yml/runs?branch=trunk&per_page=50&page=1",{total_count:2,workflow_runs:[fresh,old]}],
   ["repos/"+repo+"/branches/trunk",{commit:{sha}}],
   ["repos/"+repo+"/compare/"+old.head_sha+"..."+sha,{status:"ahead"}],
   ["repos/"+repo+"/compare/"+sha+"..."+sha,{status:"identical"}],
@@ -143,14 +143,14 @@ console.log(JSON.stringify(routes.get(p)));
  assert.match(f.log(),/runs\/2\/attempts\/1\/jobs/);
 });
 
-for (const [padding, passes] of [[16_384,true],[90_112,false]]) {
+for (const [padding, passes] of [[32_768,true],[180_224,false]]) {
   test("history transport "+(passes?"accepts ordinary large":"rejects oversized")+" pages before any write",t=>{
     const gh=`#!/usr/bin/env node
 const fs=require("node:fs"),a=process.argv.slice(2),endpoint=a[1];
 fs.appendFileSync(process.env.HOME+"/requests",JSON.stringify(a)+"\\n");
 if(a[0]!=="api" || a.includes("-f") || a.includes("-X"))process.exit(85);
-if(endpoint.includes("/actions/workflows/")) console.log(JSON.stringify({total_count:100,
-  workflow_runs:Array.from({length:100},(_,i)=>({id:i+1,head_branch:"elsewhere",display_title:"x".repeat(${padding})}))}));
+if(endpoint.includes("/actions/workflows/")) console.log(JSON.stringify({total_count:50,
+  workflow_runs:Array.from({length:50},(_,i)=>({id:i+1,head_branch:"elsewhere",display_title:"x".repeat(${padding})}))}));
 else if(endpoint.includes("/branches/")) console.log(JSON.stringify({commit:{sha:"${sha}"}}));
 else if(!endpoint.includes("/issues?"))process.exit(86);
 `;
@@ -160,5 +160,37 @@ else if(!endpoint.includes("/issues?"))process.exit(86);
     assert.doesNotMatch(f.log(),/"-f"|"-X"/);
     if(passes) assert.match(f.outputs(),/^report-path=/m);
     else { assert.equal(f.outputs(),""); assert.doesNotMatch(f.log(),/\/branches\//); }
+  });
+}
+
+for (const incomplete of [false, true]) {
+  test("packaged tracker " + (incomplete ? "holds on missing second-page evidence" : "uses relevant evidence from the second page"), t => {
+    const gh = `#!/usr/bin/env node
+const fs=require("node:fs"), args=process.argv.slice(2), u=new URL(args[1], "https://api.github.com/");
+fs.appendFileSync(process.env.HOME+"/requests", JSON.stringify(args)+"\\n");
+if(args[0]!=="api" || args.includes("-f") || args.includes("-X")) process.exit(85);
+if(u.pathname.endsWith("/actions/workflows/quality.yml/runs")) {
+  const n=Number(u.searchParams.get("page")), size=Number(u.searchParams.get("per_page"));
+  if(size!==50 || ![1,2].includes(n)) process.exit(86);
+  const rows=Array.from({length:n===2 && ${incomplete} ? 49 : size}, (_, i)=>{
+    const id=(n-1)*size+i+1;
+    if(id!==100) return {id, head_branch:"elsewhere",display_title:"x".repeat(24_000)};
+    return {id,head_branch:"trunk",head_repository:{full_name:${JSON.stringify(repo)}},name:"Nightly Quality",
+      path:".github/workflows/quality.yml",event:"push",status:"in_progress",head_sha:"${sha}",
+      run_attempt:1,updated_at:"2026-12-20T00:00:00Z"};
+  });
+  console.log(JSON.stringify({total_count:100, workflow_runs:rows}));
+} else if(u.pathname.endsWith("/branches/trunk")) console.log(JSON.stringify({commit:{sha:"${sha}"}}));
+else if(!u.pathname.endsWith("/issues")) process.exit(87);
+`;
+    const f = fixture(t, {gh, env: {"INPUT_DRY-RUN": incomplete ? "false" : "true"}});
+    const result = f.call();
+    assert.equal(result.status, incomplete ? 1 : 0, result.stderr);
+    const calls = [...f.log().matchAll(/quality\.yml\/runs\?branch=trunk&per_page=(\d+)&page=(\d+)/g)];
+    assert.deepEqual(calls.map(m => Number(m[1])), incomplete ? [50,50] : [50,50,50]);
+    assert.deepEqual(calls.map(m => Number(m[2])), incomplete ? [1,2] : [1,2,1]);
+    assert.doesNotMatch(f.log(), /"-f"|"-X"|\/labels\//);
+    if (incomplete) assert.equal(f.outputs(), "");
+    else assert.match(f.outputs(), /^decision=pending$/m);
   });
 }

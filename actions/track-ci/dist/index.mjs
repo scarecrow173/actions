@@ -550,8 +550,9 @@ var TRACKER_LABEL = "ci-failure";
 var LABEL_COLOR = "d93f0b";
 var MARKER_TAG = "ci-issue-tracker";
 var HISTORY_LIMIT = 10;
-var HISTORY_PAGE_SIZE = 100;
-var MAX_HISTORY_PAGES = 30;
+var HISTORY_PAGE_SIZE = 50;
+var MAX_HISTORY_RUNS = 3e3;
+var MAX_HISTORY_PAGES = Math.ceil(MAX_HISTORY_RUNS / HISTORY_PAGE_SIZE);
 var FILTERED_HISTORY_CAP = 1e3;
 var ALLOWED_EVENTS = ["push", "workflow_dispatch"];
 function issueTitle(scope) {
@@ -1560,8 +1561,8 @@ function makeGhClient({ repo, proof, gh = "gh", execFile = execFileSync } = {}) 
         first = read(1, filtered);
       }
       const total = first.total_count;
-      if (total > HISTORY_PAGE_SIZE * MAX_HISTORY_PAGES) {
-        throw new Error(`run history exceeded the safe ${HISTORY_PAGE_SIZE * MAX_HISTORY_PAGES}-run pagination limit; Issue changes held`);
+      if (total > MAX_HISTORY_RUNS) {
+        throw new Error(`run history exceeded the safe ${MAX_HISTORY_RUNS}-run pagination limit; Issue changes held`);
       }
       const runs = [];
       const seen = /* @__PURE__ */ new Set();
