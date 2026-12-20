@@ -2027,3 +2027,25 @@ test("native failure remains actionable after the bounded scan of retired succes
   assert.deepEqual(requests, [102, 100]);
   assert.equal(r.actions.at(-1).type, "create");
 });
+
+test("opt-in contradictory startup evidence: no writes on event or reconciliation, real failures still win", async () => {
+  const proof = createProof({ workflowFile: scope.workflowFile, checkoutStep: CHECKOUT_STEP,
+    requiredJobs: REQUIRED_JOBS, optionalJobs: OPTIONAL_JOBS,
+    optionalNotRunConclusions: ["cancelled", "abandoned"], successfulJobStartupFailure: "hold" });
+  for (const reconcile of [false, true]) for (const lane of ["compile", "platform-preview"]) {
+    for (const defect of ["none", "failure", "timed_out"]) for (const tracked of [false, true]) {
+      const jobs = proofJobs();
+      jobs.find(j => j.name === lane).steps.push({ name: "Start runner", conclusion: "startup_failure" });
+      if (defect !== "none") jobs.find(j => j.name === "system-test").steps.push({ conclusion: defect });
+      const prior = histRun(100, SHA_A, "failure", T1);
+      const latest = histRun(200, SHA_B, "success", T2);
+      const client = mockClient({ history: [latest, prior], attemptJobs: { 200: jobs },
+        issues: tracked ? [managedIssue(42, failureState()), managedIssue(43, failureState())] : [] });
+      const result = await run({ scope, proof, client, reconcile, payload: reconcile ? null : payload({ workflow_run: latest }) });
+      if (defect === "none") {
+        assert.deepEqual(result.actions, [{ type: "noop", reason: "contradictory-startup:held" }]);
+        assert.ok(!client.calls.some(c => /ensureLabel|createIssue|updateIssue|closeIssue|addComment/.test(c)));
+      } else assert.ok(result.applied.some(a => a.type === (tracked ? "update" : "create")));
+    }
+  }
+});

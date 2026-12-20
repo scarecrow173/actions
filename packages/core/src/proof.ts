@@ -23,7 +23,7 @@ export type ProofJob = {
   steps: ProofStep[];
 };
 
-export type ProofOutcome = "verified" | "failure" | "optional-not-run" | "unverified";
+export type ProofOutcome = "verified" | "failure" | "optional-not-run" | "contradictory-startup" | "unverified";
 type Evidence = Readonly<{ job: string; kind: "status-only" }> |
   Readonly<{ job: string; kind: "not-run-marker"; step: string }>;
 type RequestPage = (path: string) => unknown;
@@ -37,7 +37,7 @@ const REPO_RE = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,99}\/[a-zA-Z0-9_.-]{1,100}$/;
 const OPTIONAL_NOT_RUN = new Set(["cancelled", "abandoned", "skipped"]);
 const NEGATIVE = new Set(["failure", "skipped", "cancelled", "abandoned", "timed_out", "startup_failure"]);
 const STEP_FAILURE = new Set(["failure", "timed_out", "startup_failure"]);
-const FIELDS = new Set<PropertyKey>(["workflowFile", "checkoutStep", "requiredJobs", "optionalJobs", "optionalNotRunConclusions", "legacySummaryJobs", "jobEvidence", "generations"]);
+const FIELDS = new Set<PropertyKey>(["workflowFile", "checkoutStep", "requiredJobs", "optionalJobs", "optionalNotRunConclusions", "legacySummaryJobs", "jobEvidence", "generations", "successfulJobStartupFailure"]);
 const PER_PAGE = 100;
 const MAX_PAGES = 10;
 
@@ -96,9 +96,13 @@ export function validateProofProfile(raw: unknown) {
   if (input.generations !== undefined && (optionalJobs.length || legacySummaryJobs.length)) {
     throw new TypeError("generation policy cannot be combined with legacy summary or optional job modes");
   }
+  if (Object.hasOwn(input, "successfulJobStartupFailure") &&
+      (input.successfulJobStartupFailure !== "hold" || input.generations !== undefined))
+    throw new TypeError("successfulJobStartupFailure must be hold and cannot override generation policy");
+  const holdStartup = input.successfulJobStartupFailure === "hold";
   const generations = input.generations === undefined ? undefined :
     validateGenerationProof(input.generations, requiredJobs, input.checkoutStep, jobEvidence);
-  return Object.freeze({ generations, workflowFile: input.workflowFile, checkoutStep: input.checkoutStep, requiredJobs,
+  return Object.freeze({ holdStartup, generations, workflowFile: input.workflowFile, checkoutStep: input.checkoutStep, requiredJobs,
     optionalJobs, optionalNotRunConclusions, legacySummaryJobs, jobEvidence });
 }
 
@@ -162,12 +166,14 @@ export function createProof(raw: unknown) {
   const policies = new Map(profile.jobEvidence.map((item) => [item.job, item]));
   const legacySummary = new Set(profile.legacySummaryJobs);
   const isOptionalNotRun = (job: ProofJob) => optional.has(job.name) && profile.optionalNotRunConclusions.includes(job.conclusion);
+  const conflictingStartup = (job: ProofJob) => profile.holdStartup && job.conclusion === "success" &&
+    job.steps.some(step => step?.conclusion === "startup_failure");
   const actualStepFailure = (job: ProofJob) => {
     // Runner startup on an explicitly interrupted lane is not an executed test.
     // A concrete failed/timed-out step is never masked, even on an older attempt.
     const interrupted = isOptionalNotRun(job) && (job.conclusion === "cancelled" || job.conclusion === "abandoned");
     return job.steps.some((step) => typeof step?.conclusion === "string" && STEP_FAILURE.has(step.conclusion) &&
-      !(interrupted && step.conclusion === "startup_failure"));
+      !((interrupted || (profile.holdStartup && job.conclusion === "success")) && step.conclusion === "startup_failure"));
   };
   const expectedPath = ".github/workflows/" + profile.workflowFile;
 
@@ -251,6 +257,7 @@ export function createProof(raw: unknown) {
       if (names.every((name) => latest.has(name))) return verdict("failure", ["all CI checkout guards are missing"]);
       return verdict("unverified", ["checkout proof unavailable"]);
     }
+    const conflicts = jobs.filter(job => known.has(job.name) && conflictingStartup(job)).map(job => job.name);
     const reasons = [];
     for (const name of names) {
       const job = latest.get(name);
@@ -266,6 +273,7 @@ export function createProof(raw: unknown) {
         if (older != null && (older.conclusion !== "success" || actualStepFailure(older))) {
           reasons.push(name + ": failure before cancellation");
         } else {
+          if (older && conflictingStartup(older)) conflicts.push(name);
           notRun.push(name);
         }
         continue;
@@ -286,6 +294,7 @@ export function createProof(raw: unknown) {
     }
     for (const job of jobs) if (!known.has(job.name)) reasons.push(job.name + ": unexpected CI lane");
     if (reasons.length) return verdict("failure", reasons);
+    if (conflicts.length) return verdict("contradictory-startup", conflicts.map(n => n + ": successful job contains startup_failure"));
     // Preserve the distinction: optional-only raw failures are not product
     // failures, but also cannot verify the run or close a tracked failure.
     if (run.conclusion === "failure" && notRun.length) return verdict("optional-not-run");

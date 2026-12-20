@@ -94,3 +94,9 @@ These profiles are replay fixtures and configuration examples, not implicit defa
 Adopt read-only first: replay successful and failed runs, ambiguous ordering, optional cancellations, schema changes, partial reruns, stale/missing history and moved branch heads. Keep product jobs, OS acceptance rules, concurrency and issue ownership in the caller; do not adopt if any meaningful outcomes differ. Reverting the caller's pinned action restores its previous version.
 
 [Maintenance and repository layout](../README.md#repository-layout)
+
+For a single-generation profile, `"successfulJobStartupFailure": "hold"` opts into a conservative rule:
+a successful effective job carrying a `startup_failure` step is contradictory. When the decisive run has this
+as its only anomalous execution signal, the tracker neither files nor updates nor closes issues (including
+duplicates). It waits for a later trustworthy run. A failed/timed-out step or job still counts as failure;
+configured optional cancellations remain NotRun. Omit this field to keep the existing proof rules.

@@ -1313,6 +1313,14 @@ export async function run<Attempt>({ payload, client, scope: inputScope, proof, 
     let settled = false;
     for (let decision = 0; decision < maxDecisions; decision++) {
       const current = pickNewest(evidence);
+      if (current?.run.fullCiVerification === "contradictory-startup") {
+        // Never fall through to an older failure or duplicate maintenance when the
+        // decisive run's own Jobs evidence conflicts. A concrete failed step in
+        // that run wins in assess(); a genuinely newer clean run supersedes it.
+        result.effective = current;
+        result.actions = result.applied = [{ type: "noop", reason: "contradictory-startup:held" }];
+        return result;
+      }
       if (needsProof(current)) {
         await inspect(current!);
         continue;

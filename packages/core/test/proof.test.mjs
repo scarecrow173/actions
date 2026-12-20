@@ -244,3 +244,34 @@ test("cannot smuggle job exceptions or exempt every mandatory checkout guard", (
     ["a", "b", "c"].map((job) => ({ job, kind: "status-only" })),
   ]) assert.throws(() => createProof({ ...raw, jobEvidence }), TypeError);
 });
+
+test("successful job plus a startup_failure is contradictory only under explicit non-generation policy", () => {
+  const strict = createProof({ ...config, successfulJobStartupFailure: "hold" });
+  for (const bad of [null, false, 1, "ignore", {}, []])
+    assert.throws(() => createProof({ ...config, successfulJobStartupFailure: bad }));
+  for (const lane of [0, 2]) for (const conclusion of ["success", "failure"]) {
+    const rows = ok();
+    rows[lane].steps.push({ name: "startup", conclusion: "startup_failure" });
+    const target = { ...run, conclusion };
+    assert.equal(proof.assess(target, rows).outcome, "failure");
+    assert.equal(strict.assess(target, rows).outcome, "contradictory-startup");
+    for (const actual of ["failure", "timed_out"]) {
+      const extra = { ...rows[lane], steps: [...rows[lane].steps, { conclusion: actual }] };
+      assert.equal(strict.assess(target, rows.map((j,i) => i === lane ? extra : j)).outcome, "failure");
+    }
+    rows[lane].conclusion = "startup_failure";
+    assert.equal(strict.assess(target, rows).outcome, "failure");
+  }
+  const rerun = { ...run, attempt: 2 };
+  for (const interrupt of ["cancelled", "abandoned"]) {
+    const history = ok();
+    const latest = { ...history[2], id: 42, run_attempt: 2, conclusion: interrupt, steps: [{ conclusion: "startup_failure" }] };
+    assert.equal(strict.assess(rerun, [...history, latest]).outcome, "verified");
+    history[2].steps.push({ conclusion: "startup_failure" });
+    assert.equal(strict.assess(rerun, [...history, latest]).outcome, "contradictory-startup");
+    history[2].steps.push({ conclusion: "failure" });
+    assert.equal(strict.assess(rerun, [...history, latest]).outcome, "failure");
+    const repaired = { ...ok()[2], id: 42, run_attempt: 2 };
+    assert.equal(strict.assess(rerun, [...history, repaired]).outcome, "verified");
+  }
+});

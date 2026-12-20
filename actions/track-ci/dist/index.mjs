@@ -233,7 +233,7 @@ var REPO_RE = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,99}\/[a-zA-Z0-9_.-]{1,100}$/;
 var OPTIONAL_NOT_RUN = /* @__PURE__ */ new Set(["cancelled", "abandoned", "skipped"]);
 var NEGATIVE = /* @__PURE__ */ new Set(["failure", "skipped", "cancelled", "abandoned", "timed_out", "startup_failure"]);
 var STEP_FAILURE = /* @__PURE__ */ new Set(["failure", "timed_out", "startup_failure"]);
-var FIELDS = /* @__PURE__ */ new Set(["workflowFile", "checkoutStep", "requiredJobs", "optionalJobs", "optionalNotRunConclusions", "legacySummaryJobs", "jobEvidence", "generations"]);
+var FIELDS = /* @__PURE__ */ new Set(["workflowFile", "checkoutStep", "requiredJobs", "optionalJobs", "optionalNotRunConclusions", "legacySummaryJobs", "jobEvidence", "generations", "successfulJobStartupFailure"]);
 var PER_PAGE = 100;
 var MAX_PAGES = 10;
 function validText(value) {
@@ -279,8 +279,12 @@ function validateProofProfile(raw) {
   if (input2.generations !== void 0 && (optionalJobs.length || legacySummaryJobs.length)) {
     throw new TypeError("generation policy cannot be combined with legacy summary or optional job modes");
   }
+  if (Object.hasOwn(input2, "successfulJobStartupFailure") && (input2.successfulJobStartupFailure !== "hold" || input2.generations !== void 0))
+    throw new TypeError("successfulJobStartupFailure must be hold and cannot override generation policy");
+  const holdStartup = input2.successfulJobStartupFailure === "hold";
   const generations = input2.generations === void 0 ? void 0 : validateGenerationProof(input2.generations, requiredJobs, input2.checkoutStep, jobEvidence);
   return Object.freeze({
+    holdStartup,
     generations,
     workflowFile: input2.workflowFile,
     checkoutStep: input2.checkoutStep,
@@ -341,9 +345,10 @@ function createProof(raw) {
   const policies = new Map(profile.jobEvidence.map((item) => [item.job, item]));
   const legacySummary = new Set(profile.legacySummaryJobs);
   const isOptionalNotRun = (job) => optional.has(job.name) && profile.optionalNotRunConclusions.includes(job.conclusion);
+  const conflictingStartup = (job) => profile.holdStartup && job.conclusion === "success" && job.steps.some((step) => step?.conclusion === "startup_failure");
   const actualStepFailure = (job) => {
     const interrupted = isOptionalNotRun(job) && (job.conclusion === "cancelled" || job.conclusion === "abandoned");
-    return job.steps.some((step) => typeof step?.conclusion === "string" && STEP_FAILURE.has(step.conclusion) && !(interrupted && step.conclusion === "startup_failure"));
+    return job.steps.some((step) => typeof step?.conclusion === "string" && STEP_FAILURE.has(step.conclusion) && !((interrupted || profile.holdStartup && job.conclusion === "success") && step.conclusion === "startup_failure"));
   };
   const expectedPath = ".github/workflows/" + profile.workflowFile;
   async function readAttempt(requestPage, repo, run2) {
@@ -409,6 +414,7 @@ function createProof(raw) {
       if (names.every((name) => latest.has(name))) return verdict("failure", ["all CI checkout guards are missing"]);
       return verdict("unverified", ["checkout proof unavailable"]);
     }
+    const conflicts = jobs.filter((job) => known.has(job.name) && conflictingStartup(job)).map((job) => job.name);
     const reasons = [];
     for (const name of names) {
       const job = latest.get(name);
@@ -421,6 +427,7 @@ function createProof(raw) {
         if (older != null && (older.conclusion !== "success" || actualStepFailure(older))) {
           reasons.push(name + ": failure before cancellation");
         } else {
+          if (older && conflictingStartup(older)) conflicts.push(name);
           notRun.push(name);
         }
         continue;
@@ -441,6 +448,7 @@ function createProof(raw) {
     }
     for (const job of jobs) if (!known.has(job.name)) reasons.push(job.name + ": unexpected CI lane");
     if (reasons.length) return verdict("failure", reasons);
+    if (conflicts.length) return verdict("contradictory-startup", conflicts.map((n) => n + ": successful job contains startup_failure"));
     if (run2.conclusion === "failure" && notRun.length) return verdict("optional-not-run");
     return verdict(run2.conclusion === "success" ? "verified" : "unverified");
   }
@@ -1376,6 +1384,11 @@ async function run({ payload, client, scope: inputScope, proof, reconcile = fals
     let settled = false;
     for (let decision = 0; decision < maxDecisions; decision++) {
       const current = pickNewest(evidence);
+      if (current?.run.fullCiVerification === "contradictory-startup") {
+        result.effective = current;
+        result.actions = result.applied = [{ type: "noop", reason: "contradictory-startup:held" }];
+        return result;
+      }
       if (needsProof(current)) {
         await inspect(current);
         continue;
