@@ -26,10 +26,9 @@ function sourceCounts(path: string, source?: string) {
   let inTests = testFiles.test(path);
   for (const line of lines) {
     if (cfgTest.test(line)) inTests = true;
-    if (inTests) {
-      counts.test++;
-      if (testAttr.test(line)) counts.attributes++;
-    } else counts.body++;
+    if (testAttr.test(line)) counts.attributes++;
+    if (inTests) counts.test++;
+    else counts.body++;
   }
   return counts;
 }
@@ -56,7 +55,7 @@ function adaptive(path: string) {
   return /^crates\/[A-Za-z0-9_.-]+\/[^]+$/.test(path) &&
     !/(?:^|\/)(?:\.cargo|\.github|ci|tools)(?:\/|$)/.test(path) &&
     !/(?:^|\/)(?:Cargo\.lock|mise(?:\..+)?\.(?:toml|lock)|build\.rs)$/.test(path) &&
-    /(?:Cargo\.toml|\.(?:rs|md|toml|json|wgsl|snap|golden|wav|c|h|cpp))$/.test(path);
+    /(?:Cargo\.toml|\.(?:rs|toml|json|wgsl|snap|golden|wav|c|h|cpp))$/.test(path);
 }
 export function classify(changes: readonly Change[]): Outcome {
   if (!changes.length) return full;

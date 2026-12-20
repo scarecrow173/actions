@@ -73,7 +73,9 @@ It compares the merge with the verified base, not the unmerged PR branch.
 The JSON `changed_files` output is for callers to parse as data, not
 interpolate into shell code. `skip` is limited to known documentation paths;
 a crate-only change may use `adaptive`. Unrecognized files or unverifiable
-provenance fall back to `full`; merge groups always select `mq-full`.
+provenance fall back to `full`; merge groups always select `mq-full`. Crate
+Markdown selects `full` because it can be included in Rustdoc. A `skip`
+only bypasses the build; keep any repository-specific documentation checks.
 
 The test-size check only warns. `allow-large-tests` or a nonempty
 `Test-Ratchet-Override: <reason>` line silences the warning, not the tests.

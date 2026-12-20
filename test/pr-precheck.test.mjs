@@ -21,6 +21,8 @@ test("pure warning analysis strict counts, thresholds and excluded data", () => 
   assert.deepEqual(analyzeDiff(pairs), { testLineDelta: 44, sourceLineDelta: 0, testCountDelta: 21, warning: true });
   assert.equal(analyzeDiff(pairs, { override: true }).warning, false);
   assert.equal(analyzeDiff([{ path: "crates/a/src/foo_test.rs", head: file(20) }]).warning, false);
+  assert.deepEqual(analyzeDiff([{ path: "crates/a/src/lib.rs", head: file(21) }]),
+    { testLineDelta: 0, sourceLineDelta: 42, testCountDelta: 21, warning: true });
   for (const n of [400, 401]) {
     const head = "fn helper() {}\n".repeat(n);
     assert.equal(analyzeDiff([{ path: "tests/unit.rs", head }]).warning, n > 400);
@@ -32,7 +34,8 @@ test("safe file classifications and fail-full on unknown files", () => {
   assert.equal(classify([regular("docs/api/index.md"), regular("README.md")]).mode, "skip");
   assert.equal(classify([regular("crates/app/src/lib.rs")]).mode, "adaptive");
   for (const path of [".github/README.md", "docs/nested/AGENTS.md", "Cargo.toml", "mise.ci.toml", "ci/readme.md",
-    "crates/app/fixtures/example.xyz", "crates/app/.cargo/config.toml", "crates/app/build.rs", "README.txt"]) {
+    "crates/app/fixtures/example.xyz", "crates/app/.cargo/config.toml", "crates/app/build.rs",
+    "crates/ruviform-test-support/README.md", "crates/ruviform-test/README.md", "README.txt"]) {
     assert.equal(classify([regular(path)]).mode, "full", path);
   }
   assert.notEqual(classify([{ path: "README.md", oldMode: "100644", newMode: "100755" }]).mode, "skip");
