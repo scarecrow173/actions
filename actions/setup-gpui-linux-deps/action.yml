@@ -1,0 +1,13 @@
+name: Install GPUI Ubuntu dependencies
+description: Install a fixed profile of GPUI development and optional headless rendering packages.
+inputs:
+  profile:
+    description: "Package profile: minimal-build, build, or headless."
+    default: build
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GPUI_LINUX_PROFILE: ${{ inputs.profile }}
+      run: bash "${GITHUB_ACTION_PATH}/install.sh"

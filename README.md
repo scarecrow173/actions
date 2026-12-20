@@ -5,9 +5,20 @@ Independent CI components for GitHub.com. Pin each repository reference to a rev
 | Action | Purpose | Caller permissions |
 | --- | --- | --- |
 | [`verify-checkout`](actions/verify-checkout/action.yml) | Compare the actual Git HEAD with the event and optional expected SHA. Outputs `actual-sha`. | No token; the checkout step normally needs `contents: read`. |
+| [`setup-gpui-linux-deps`](actions/setup-gpui-linux-deps/action.yml) | Install one supported Ubuntu dependency profile for GPUI. | No token; requires `sudo` and the Ubuntu archive configuration supplied by the runner. |
 | [`track-ci`](actions/track-ci/action.yml) | Reconcile at most one open CI failure issue per repository/workflow/branch. | `contents: read`, `actions: read`, `issues: read` for dry-run; `issues: write` to update. Requires `gh` (preinstalled on GitHub-hosted Ubuntu). |
 
 See [CI automation usage and profiles](docs/ci-automation.md) for caller examples and migration. Use trusted default-branch callers. The tracker defaults to dry-run and does not load product code, artifacts or caller scripts.
+
+## GPUI on Ubuntu
+
+```yaml
+- uses: scarecrow173/actions/actions/setup-gpui-linux-deps@<full-commit-sha>
+  with:
+    profile: build
+```
+
+Supported profiles are `minimal-build` (Fontconfig, XCB and XKB probes), `build` (the broader X11, Wayland, font and graphics development packages; the default), and `headless` (`build` plus the software Vulkan driver and loader). Callers keep ALSA, udev, linker packages, Xvfb, window managers and fonts separate. This action uses the runner's signed Ubuntu archive configuration, rejects other distributions and unknown profiles, and does not add mirrors or set up credentials or caches.
 
 ## Repository layout
 
