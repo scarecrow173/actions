@@ -1210,6 +1210,7 @@ export async function run<Attempt>({ payload, client, scope: inputScope, proof, 
     let failureBoundary: Candidate | undefined;
     let verified: Candidate | undefined;
     let inspected = 0;
+    let nativeGreenFrontierRead = false;
     const assessCandidate = async (c: Candidate): Promise<Verification> => {
       const run = c.run as AnyRun & ProofRun;
       let verification: Verification;
@@ -1260,7 +1261,7 @@ export async function run<Attempt>({ payload, client, scope: inputScope, proof, 
         }
         if (c.kind === "success" && verified && compareRunOrder(verified.run, refOf(c.run)) === "newer") continue;
       } else {
-        if (!maybePackedRed && (c.kind !== "success" ||
+        if (!maybePackedRed && (nativeGreenFrontierRead || c.kind !== "success" ||
             (latestRawFailure && compareRunOrder(c.run, refOf(latestRawFailure.run)) !== "newer"))) continue;
       }
       if (inspected++ >= historyPolicy.budget) {
@@ -1288,12 +1289,19 @@ export async function run<Attempt>({ payload, client, scope: inputScope, proof, 
         }
         if (c.kind === "failure") failureBoundary = c;
       }
-      else if (v.outcome === "unknown" && historyPolicy.frontier === "proof" || isPacked(v) && v.outcome === "unverified") markUnknown(c);
+      else if ((v.outcome === "unknown" && historyPolicy.frontier === "proof") ||
+          (isPacked(v) && v.outcome === "unverified")) markUnknown(c);
       else {
         if (v.outcome === "legacy-cover") coverRuns.push(c);
         neutral(c);
       }
-      if (historyPolicy.frontier === "native-failure" && !promoted && v.outcome !== "retired-proof") break;
+      if (historyPolicy.frontier === "native-failure" && !promoted && v.outcome !== "retired-proof") {
+        if (maybePackedRed || packedGeneration === undefined || !needsProof(latestRawFailure ?? null)) break;
+        // A newer green can be on a divergent revision. Before planning a
+        // write about the earlier raw failure, inspect that decisive record;
+        // read no additional green candidates beyond the original frontier.
+        nativeGreenFrontierRead = true;
+      }
     }
     for (const c of records) {
       if (processed.has(c)) continue;
@@ -1497,6 +1505,13 @@ export async function run<Attempt>({ payload, client, scope: inputScope, proof, 
       } catch (error) {
         if (historyPolicy.frontier === "native-failure" || !(error instanceof RetiredJobsEvidence)) throw error;
       }
+    }
+    if (verification && isPacked(verification) && verification.outcome !== "failure") {
+      // A failure plan cannot use an interpretation it did not account for
+      // in ordering/coverage. Do not let lazily read Jobs change a write
+      // in place; the early proof frontier normally handles this outcome.
+      result.actions = result.applied = [{ type: "noop", reason: "packed-ci-proof:late-held" }];
+      return result;
     }
     if (historyPolicy) rawJobs = verification?.jobs ?? [];
     else rawJobs = verification?.jobs?.length ? verification.jobs : await client.getRunJobs(newestFailure.run.id as number, newestFailure.run.attempt as number);

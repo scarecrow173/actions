@@ -1419,6 +1419,7 @@ async function run({ payload, client, scope: inputScope, proof, reconcile = fals
     let failureBoundary;
     let verified;
     let inspected = 0;
+    let nativeGreenFrontierRead = false;
     const assessCandidate = async (c) => {
       const run2 = c.run;
       let verification;
@@ -1465,7 +1466,7 @@ async function run({ payload, client, scope: inputScope, proof, reconcile = fals
         }
         if (c.kind === "success" && verified && compareRunOrder(verified.run, refOf(c.run)) === "newer") continue;
       } else {
-        if (!maybePackedRed && (c.kind !== "success" || latestRawFailure && compareRunOrder(c.run, refOf(latestRawFailure.run)) !== "newer")) continue;
+        if (!maybePackedRed && (nativeGreenFrontierRead || c.kind !== "success" || latestRawFailure && compareRunOrder(c.run, refOf(latestRawFailure.run)) !== "newer")) continue;
       }
       if (inspected++ >= historyPolicy.budget) {
         if (historyPolicy.frontier === "native-failure" && !maybePackedRed) break;
@@ -1494,7 +1495,10 @@ async function run({ payload, client, scope: inputScope, proof, reconcile = fals
         if (v.outcome === "legacy-cover") coverRuns.push(c);
         neutral(c);
       }
-      if (historyPolicy.frontier === "native-failure" && !promoted && v.outcome !== "retired-proof") break;
+      if (historyPolicy.frontier === "native-failure" && !promoted && v.outcome !== "retired-proof") {
+        if (maybePackedRed || packedGeneration === void 0 || !needsProof(latestRawFailure ?? null)) break;
+        nativeGreenFrontierRead = true;
+      }
     }
     for (const c of records) {
       if (processed.has(c)) continue;
@@ -1631,6 +1635,10 @@ async function run({ payload, client, scope: inputScope, proof, reconcile = fals
       } catch (error) {
         if (historyPolicy.frontier === "native-failure" || !(error instanceof RetiredJobsEvidence)) throw error;
       }
+    }
+    if (verification && isPacked(verification) && verification.outcome !== "failure") {
+      result.actions = result.applied = [{ type: "noop", reason: "packed-ci-proof:late-held" }];
+      return result;
     }
     if (historyPolicy) rawJobs = verification?.jobs ?? [];
     else rawJobs = verification?.jobs?.length ? verification.jobs : await client.getRunJobs(newestFailure.run.id, newestFailure.run.attempt);

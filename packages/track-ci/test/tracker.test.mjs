@@ -2120,3 +2120,29 @@ for (const frontier of [undefined, "proof", "native-failure"]) {
     assert.ok(!client.calls.includes("createIssue"));
   });
 }
+
+test("native-failure frontier proves an older raw red even when a newer green has divergent ancestry", async () => {
+  const old = histRun(200, SHA_B, "failure", T2);
+  const newest = histRun(300, SHA_C, "success", T3);
+  const historyPolicy = { frontier: "native-failure" };
+  const clientFor = (olderRows) => mockClient({
+    history: [newest, old],
+    compareMap: { [SHA_B + "..." + SHA_C]: "diverged" },
+    attemptJobs: { 200: olderRows, 300: packedAttempt("skipped") },
+  });
+
+  const observed = clientFor(packedAttempt());
+  const noWrite = await run({ scope, client: observed, reconcile: true, proof: packedProof, historyPolicy });
+  assert.equal(noWrite.effective.kind, "success");
+  assert.deepEqual(observed.proofCalls, [300, 200]);
+  assert.equal(noWrite.actions[0].type, "noop");
+  assert.ok(!observed.calls.includes("createIssue"));
+
+  const requiredRed = packedAttempt();
+  requiredRed[0].conclusion = "failure";
+  const genuine = clientFor(requiredRed);
+  const created = await run({ scope, client: genuine, reconcile: true, proof: packedProof, historyPolicy });
+  assert.deepEqual(genuine.proofCalls, [300, 200]);
+  assert.equal(created.actions[0].type, "create");
+  assert.equal(created.actions[0].state.failure.runId, 200);
+});
