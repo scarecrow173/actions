@@ -44,6 +44,7 @@ runs:
         cache_key: ${{ steps.options.outputs.mise_cache_key }}
         cache_save: ${{ steps.options.outputs.save == 'true' }}
         cache_save_post: false
+        github_token: ""
         persist_github_token: false
     - name: Restore Cargo downloads (read only)
       if: inputs.restore_cargo_cache == 'true' && steps.options.outputs.save != 'true'

@@ -73,6 +73,7 @@ test("manifest contains a single pinned standard mise setup and only trusted Car
   assert.match(validate.run, /options\.sh/);
   assert.match(mise.uses, /^jdx\/mise-action@[0-9a-f]{40}$/);
   assert.equal(mise.with.install, true);
+  assert.equal(mise.with.github_token, "");
   assert.equal(mise.with.persist_github_token, false);
   assert.equal(mise.with.cache_save_post, false);
   assert.equal(mise.with.mise_dir, undefined);
