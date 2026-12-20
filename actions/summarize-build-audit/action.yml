@@ -1,0 +1,9 @@
+name: Summarize Cargo build audit
+description: Report advisory Cargo compilation timings and estimated tracked Rust test/source lines.
+inputs:
+  timings_dir:
+    description: Workspace-relative directory named cargo-timings containing this run's Cargo HTML reports.
+    default: target/cargo-timings
+runs:
+  using: node24
+  main: dist/index.mjs

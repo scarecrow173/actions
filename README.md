@@ -9,6 +9,7 @@ Independent CI components for GitHub.com. Pin each repository reference to a rev
 | [`compiler-cache`](actions/compiler-cache/action.yml) | Start the locked sccache daemon, verify its effective mode and stop it in the Action post hook. | Job-scoped Actions cache credentials only for the daemon; no deployment or repository secret is required. |
 | [`ruviform-dep-access`](actions/ruviform-dep-access/action.yml) | Verify one locked Ruviform revision and configure temporary repository access. | Public HTTPS by default. An existing deploy key is allowed only in approved main Full CI jobs. |
 | [`pr-precheck`](actions/pr-precheck/action.yml) | Verify PR merge inputs, classify changed files, and warn on test growth without failing. | No token; requires both Git parents for a PR. |
+| [`summarize-build-audit`](actions/summarize-build-audit/action.yml) | Report Cargo unit timings and estimated tracked Rust test/source lines. | No token; reads the checked-out workspace and writes the current step summary. |
 | [`setup-gpui-linux-deps`](actions/setup-gpui-linux-deps/action.yml) | Install one supported Ubuntu dependency profile for GPUI. | No token; requires `sudo` and the Ubuntu archive configuration supplied by the runner. |
 | [`track-ci`](actions/track-ci/action.yml) | Reconcile at most one open CI failure issue per repository/workflow/branch. | `contents: read`, `actions: read`, `issues: read` for dry-run; `issues: write` to update. Requires `gh` (preinstalled on GitHub-hosted Ubuntu). |
 
@@ -88,6 +89,26 @@ from the pinned `actions/pr-precheck/dist/index.mjs` bundle. Pass pairs of
 exist. It returns signed test/source line and test-count deltas and a boolean
 `warning`. It does not run Git, require credentials, or emit a workflow verdict.
 
+
+## Build audit summary
+
+Use `summarize-build-audit` at the end of the existing Linux verification job.
+Keep the checked-out Git workspace at the default working directory. The
+optional `timings_dir` input is a workspace-relative directory named
+`cargo-timings`; it defaults to `target/cargo-timings`. The caller generates
+Cargo `--timings` HTML and controls its artifact upload and retention.
+The action reads no remote data, does not download tools, and does not create
+or schedule a job.
+
+The summary reports the ten crates with the largest sum of compiled unit
+durations, not elapsed wall-clock time, and an estimate of tracked Rust test
+and source lines. Fixture, golden, vendor, build-output and LFS-pointer data
+are excluded from the estimate. Missing, malformed or out-of-scope telemetry
+is explicitly unavailable and only emits a warning. Neither metric is
+verification evidence or a gating threshold.
+
+To replay the optional real-Cargo smoke test with Rust 1.100 installed:
+`BUILD_AUDIT_REAL_CARGO=1 node --test test/summarize-build-audit.test.mjs`.
 
 ## GPUI on Ubuntu
 
