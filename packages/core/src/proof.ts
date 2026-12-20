@@ -37,7 +37,7 @@ const REPO_RE = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,99}\/[a-zA-Z0-9_.-]{1,100}$/;
 const OPTIONAL_NOT_RUN = new Set(["cancelled", "abandoned", "skipped"]);
 const NEGATIVE = new Set(["failure", "skipped", "cancelled", "abandoned", "timed_out", "startup_failure"]);
 const STEP_FAILURE = new Set(["failure", "timed_out", "startup_failure"]);
-const FIELDS = new Set<PropertyKey>(["workflowFile", "checkoutStep", "requiredJobs", "optionalJobs", "optionalNotRunConclusions", "legacySummaryJobs", "jobEvidence", "generations", "successfulJobStartupFailure"]);
+const FIELDS = new Set<PropertyKey>(["workflowFile", "checkoutStep", "requiredJobs", "optionalJobs", "optionalNotRunConclusions", "legacySummaryJobs", "jobEvidence", "generations", "successfulJobStartupFailure", "priorCheckoutInventory"]);
 const PER_PAGE = 100;
 const MAX_PAGES = 10;
 
@@ -99,10 +99,31 @@ export function validateProofProfile(raw: unknown) {
   if (Object.hasOwn(input, "successfulJobStartupFailure") &&
       (input.successfulJobStartupFailure !== "hold" || input.generations !== undefined))
     throw new TypeError("successfulJobStartupFailure must be hold and cannot override generation policy");
+  const prior = input.priorCheckoutInventory;
+  const priorCheckoutInventory = prior === undefined ? undefined : (() => {
+    if (input.generations !== undefined || prior === null || typeof prior !== "object" ||
+        (Object.getPrototypeOf(prior) !== Object.prototype && Object.getPrototypeOf(prior) !== null) ||
+        Reflect.ownKeys(prior).some(k => !["checkoutStep", "additionalRequiredJobs", "additionalOptionalJobs"].includes(String(k)))) {
+      throw new TypeError("invalid prior checkout inventory");
+    }
+    const p = prior as Record<string, unknown>;
+    if (!validText(p.checkoutStep) || p.checkoutStep === input.checkoutStep ||
+        jobEvidence.some(e => e.kind === "not-run-marker" && e.step === p.checkoutStep)) {
+      throw new TypeError("prior checkout must have a distinct proof step");
+    }
+    const required = textArray(p.additionalRequiredJobs ?? [], "additionalRequiredJobs");
+    const optional = textArray(p.additionalOptionalJobs ?? [], "additionalOptionalJobs");
+    const all = [...requiredJobs, ...optionalJobs, ...legacySummaryJobs, ...required, ...optional];
+    if (!(required.length + optional.length) || new Set(all).size !== all.length ||
+        required.length + requiredJobs.length > 250 || optional.length + optionalJobs.length > 250) {
+      throw new TypeError("prior inventory must add bounded, disjoint job names");
+    }
+    return Object.freeze({ checkoutStep: p.checkoutStep, additionalRequiredJobs: required, additionalOptionalJobs: optional });
+  })();
   const holdStartup = input.successfulJobStartupFailure === "hold";
   const generations = input.generations === undefined ? undefined :
     validateGenerationProof(input.generations, requiredJobs, input.checkoutStep, jobEvidence);
-  return Object.freeze({ holdStartup, generations, workflowFile: input.workflowFile, checkoutStep: input.checkoutStep, requiredJobs,
+  return Object.freeze({ holdStartup, generations, priorCheckoutInventory, workflowFile: input.workflowFile, checkoutStep: input.checkoutStep, requiredJobs,
     optionalJobs, optionalNotRunConclusions, legacySummaryJobs, jobEvidence });
 }
 
@@ -160,9 +181,10 @@ function verifyScope(rows: ProofJob[], run: ProofRun, exactAttempt: boolean) {
 
 export function createProof(raw: unknown) {
   const profile = validateProofProfile(raw);
-  const names = [...profile.requiredJobs, ...profile.optionalJobs];
-  const known = new Set(names);
-  const optional = new Set(profile.optionalJobs);
+  const currentNames = [...profile.requiredJobs, ...profile.optionalJobs];
+  const prior = profile.priorCheckoutInventory;
+  const priorNames = prior && [...currentNames, ...prior.additionalRequiredJobs, ...prior.additionalOptionalJobs];
+  const optional = new Set([...profile.optionalJobs, ...(prior?.additionalOptionalJobs ?? [])]);
   const policies = new Map(profile.jobEvidence.map((item) => [item.job, item]));
   const legacySummary = new Set(profile.legacySummaryJobs);
   const isOptionalNotRun = (job: ProofJob) => optional.has(job.name) && profile.optionalNotRunConclusions.includes(job.conclusion);
@@ -186,8 +208,9 @@ export function createProof(raw: unknown) {
     verifyScope(exact, run, true);
     let rows = exact;
     const selection = profile.generations ? selectGeneration(profile.generations.generations, exact) : undefined;
-    const expected = selection?.kind === "selected" ? selection.era.requiredJobs : names;
-    const uncertain = selection?.kind === "unmarked" ||
+    const expected = selection?.kind === "selected" ? selection.era.requiredJobs : currentNames;
+    // With a versioned inventory even a complete rerun must not mask mixed checkout generations.
+    const uncertain = !!prior || selection?.kind === "unmarked" ||
       (selection?.kind === "mixed" && profile.generations?.mixedHistory === "always-read-history");
     if (run.attempt > 1 && (uncertain || exact.some(isOptionalNotRun) || expected.some((name) => !exact.some((j) => j.name === name)))) {
       const all = await readJobs(requestPage, path + "/jobs?filter=all");
@@ -195,6 +218,9 @@ export function createProof(raw: unknown) {
       const current = new Map(all.filter((j) => j.run_attempt === run.attempt).map((j) => [j.name, j]));
       if (current.size !== exact.length || exact.some((j) => !sameJob(current.get(j.name), j))) {
         throw new Error("CI attempt and all-attempt views disagree");
+      }
+      if (prior && new Set(all.map(j => j.run_attempt)).size !== run.attempt) {
+        throw new Error("versioned CI inventory lacks a prior attempt");
       }
       rows = all;
     }
@@ -246,13 +272,19 @@ export function createProof(raw: unknown) {
     }
     const jobs = [...latest.values()];
     const verdict = (outcome: ProofOutcome, reasons: string[] = []) => ({ outcome, reasons, notRun, declaredNotRun, jobs });
+    const hasMarker = (evidence: ProofJob[], marker: string) => evidence.some(j => j.steps.some(s => s?.name === marker));
+    const priorMarked = prior && hasMarker(rows, prior.checkoutStep);
+    if (priorMarked && hasMarker(rows, profile.checkoutStep)) return verdict("failure", ["mixed CI checkout inventories"]);
+    const names = priorMarked && priorNames ? priorNames : currentNames;
+    const checkoutStep = priorMarked ? prior.checkoutStep : profile.checkoutStep;
+    const known = new Set(names);
     const directFailures = jobs.filter((job) => known.has(job.name) &&
       (actualStepFailure(job) || (!isOptionalNotRun(job) && NEGATIVE.has(job.conclusion))))
       .map((job) => job.name + ": " + (actualStepFailure(job) ? "step failure" : job.conclusion));
     if (directFailures.length) return verdict("failure", directFailures);
     // Any visible current marker identifies the generation, not proof of a pass:
     // the exact expected lanes and their successful markers are checked below.
-    if (!jobs.some((job) => job.steps.some((step) => step?.name === profile.checkoutStep))) {
+    if (!hasMarker(jobs, checkoutStep)) {
       if (jobs.some((job) => legacySummary.has(job.name))) return verdict("unverified", ["legacy CI proof cannot attest the current generation"]);
       if (names.every((name) => latest.has(name))) return verdict("failure", ["all CI checkout guards are missing"]);
       return verdict("unverified", ["checkout proof unavailable"]);
@@ -284,7 +316,7 @@ export function createProof(raw: unknown) {
       }
       const policy = policies.get(name);
       if (policy?.kind === "status-only") continue;
-      const marker = policy?.kind === "not-run-marker" ? policy.step : profile.checkoutStep;
+      const marker = policy?.kind === "not-run-marker" ? policy.step : checkoutStep;
       const steps = job.steps.filter((step) => step?.name === marker);
       if (steps.length !== 1 || steps[0]?.status !== "completed" || steps[0]?.conclusion !== "success") {
         reasons.push(name + (policy ? ": explicit NotRun marker missing" : ": successful checkout proof missing"));

@@ -275,3 +275,88 @@ test("successful job plus a startup_failure is contradictory only under explicit
     assert.equal(strict.assess(rerun, [...history, repaired]).outcome, "verified");
   }
 });
+
+const retiredConfig = {
+  workflowFile: "verify-special.yml", checkoutStep: "Verify actual checkout SHA (v2)",
+  requiredJobs: [
+    ...["verify", "observability-verify", "ui-gpui-verify", "l1-real-verify"].flatMap(n =>
+      ["ubuntu-latest", "windows-latest"].map(os => n + " (" + os + ")")),
+    "rt-verify", "icc-verify", "compression-verify", "io-structured-verify", "ui-gpui-offscreen-verify", "bench", "msrv-verify",
+  ],
+  optionalJobs: ["verify-macos", "observability-verify-macos", "ui-gpui-verify-macos", "l1-real-verify-macos"],
+  optionalNotRunConclusions: ["cancelled", "abandoned"], successfulJobStartupFailure: "hold", legacySummaryJobs: ["ci-summary"],
+  priorCheckoutInventory: { checkoutStep: "Verify actual checkout SHA (v1)",
+    additionalRequiredJobs: ["ui-verify (ubuntu-latest)", "ui-verify (windows-latest)"], additionalOptionalJobs: ["ui-verify-macos"] },
+};
+const retiredProof = createProof(retiredConfig);
+const retired = retiredConfig.priorCheckoutInventory;
+function inventoryRows(prior, attempt = 1) {
+  const names = [...retiredConfig.requiredJobs, ...retiredConfig.optionalJobs,
+    ...(prior ? [...retired.additionalRequiredJobs, ...retired.additionalOptionalJobs] : [])];
+  return names.map((name, i) => job(name, attempt * 100 + i, { run_attempt: attempt, steps: [{
+    name: prior ? retired.checkoutStep : retiredConfig.checkoutStep, status: "completed", conclusion: "success",
+  }] }));
+}
+test("prior inventory is exact, additive and disjoint", () => {
+  for (const invalid of [null, {}, { ...retired, extra: true }, { ...retired, checkoutStep: retiredConfig.checkoutStep },
+    { ...retired, additionalRequiredJobs: [], additionalOptionalJobs: [] },
+    { ...retired, additionalRequiredJobs: retiredConfig.optionalJobs }, { ...retired, additionalOptionalJobs: retired.additionalRequiredJobs },
+    { ...retired, additionalOptionalJobs: ["ci-summary"] }, { ...retired, additionalOptionalJobs: ["w", "w"] }]) {
+    assert.throws(() => createProof({ ...retiredConfig, priorCheckoutInventory: invalid }), TypeError);
+  }
+  assert.throws(() => createProof({ ...retiredConfig, generations: {} }), TypeError);
+});
+for (const prior of [true, false]) {
+  const label = prior ? "historic 22" : "current 19";
+  test(label + " all lanes and exact successful checkout are required", () => {
+    const rows = inventoryRows(prior);
+    assert.equal(rows.length, prior ? 22 : 19);
+    const assess = a => retiredProof.assess(run, a).outcome;
+    assert.equal(assess(rows), "verified");
+    for (const lane of rows) {
+      assert.equal(assess(rows.filter(j => j !== lane)), "failure");
+      assert.equal(assess(rows.map(j => j === lane ? { ...j, steps: [] } : j)), "failure");
+    }
+    assert.equal(assess([...rows, job("unregistered", 200)]), "failure");
+    const mixed = structuredClone(rows); mixed[0].steps[0].name = prior ? retiredConfig.checkoutStep : retired.checkoutStep;
+    assert.equal(assess(mixed), "failure");
+    assert.equal(assess([job("ci-summary", 999, { steps: [] })]), "unverified");
+  });
+  test(label + " optional Mac interruptions, real errors, contradictions and retry evidence stay distinct", async () => {
+    const mac = prior ? "ui-verify-macos" : "ui-gpui-verify-macos";
+    for (const interrupted of ["cancelled", "abandoned"]) {
+      const rows = inventoryRows(prior);
+      const lane = rows.find(j => j.name === mac);
+      lane.conclusion = interrupted;
+      lane.steps = [{ name: "Set up job", conclusion: "startup_failure", status: "completed" }];
+      const failure = { ...run, conclusion: "failure" };
+      const notRun = retiredProof.assess(failure, rows);
+      assert.equal(notRun.outcome, "optional-not-run"); assert.deepEqual(notRun.notRun, [mac]);
+      for (const bad of ["failure", "timed_out"]) {
+        assert.equal(retiredProof.assess(failure, rows.map(j => j === lane ? {...j, conclusion: bad} : j)).outcome, "failure");
+        assert.equal(retiredProof.assess(failure, rows.map(j => j === lane ? {...j, steps: [{conclusion: bad}]} : j)).outcome, "failure");
+      }
+      const retry = { ...run, attempt: 2, conclusion: "failure" };
+      const exact = [{ ...lane, id: 999, run_attempt: 2 }];
+      const history = inventoryRows(prior); history.find(j => j.name === mac).conclusion = "failure";
+      const admitted = await retiredProof.readAttempt(fake(retry, {exact, history: [...history, ...exact]}).request, repo, retry);
+      assert.equal(retiredProof.assess(retry, admitted).outcome, "failure");
+    }
+    const conflict = inventoryRows(prior); conflict[0].steps.push({ name: "start", conclusion: "startup_failure" });
+    assert.equal(retiredProof.assess(run, conflict).outcome, "contradictory-startup");
+  });
+  test(label + " same-era partial rerun can recover; mixed generations including fully superseded attempts cannot", async () => {
+    const retry = { ...run, attempt: 2 };
+    for (const exact of [inventoryRows(prior, 2).slice(0, 1), inventoryRows(prior, 2)]) {
+      for (const same of [true, false]) {
+        const history = [...inventoryRows(same ? prior : !prior), ...exact];
+        const {request,hits} = fake(retry, {exact,history});
+        const rows = await retiredProof.readAttempt(request, repo, retry);
+        assert.ok(hits.some(p => p.includes("filter=all")));
+        assert.equal(retiredProof.assess(retry, rows).outcome, same ? "verified" : "failure");
+      }
+      await assert.rejects(retiredProof.readAttempt(fake(retry, {exact}).request, repo, retry), /prior attempt/);
+      await assert.rejects(retiredProof.readAttempt(fake(retry, {exact,history:[...inventoryRows(prior),{...exact[0],id:999}]}).request, repo, retry), /disagree/);
+    }
+  });
+}

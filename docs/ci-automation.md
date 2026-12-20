@@ -74,7 +74,23 @@ Set `dry-run: 'false'` and `issues: write` on **one** writer implementation only
 
 ## Tracking across a workflow migration
 
-Ordinary profiles need no changes. For a tracker that must still interpret pre-migration runs, supply both `profile.generations` and a separate `history-policy` input. They are data from the trusted default-branch caller, not file paths or scripts. Don't read a profile from the branch or artifact being monitored. Tested profiles:
+For a simple job retirement that keeps the existing optional and legacy rules, rename the
+checkout step in **every** retained lane. Set the ordinary profile to its new exact inventory and
+include the old marker and only the retired lanes, for example:
+```json
+"priorCheckoutInventory": {
+  "checkoutStep": "Verify checkout (v1)",
+  "additionalRequiredJobs": ["Retired check"],
+  "additionalOptionalJobs": ["Retired hardware check"]
+}
+```
+The old marker requires the current lanes **plus** these extra lanes, with the old marker on
+every checkout-guarded success. A retired lane in a new run is unexpected. On reruns the tracker
+checks all attempts for conflicting generations; mixed markers cannot recover an Issue. No
+history-policy input is needed: this uses the ordinary optional, legacy-summary and contradiction
+rules in both inventories. It cannot be combined with `generations`.
+
+For migrations that need custom history semantics, supply both `profile.generations` and a separate `history-policy` input. They are data from the trusted default-branch caller, not file paths or scripts. Don't read a profile from the branch or artifact being monitored. Tested profiles:
 
 | Profile JSON (pass the contents as `profile`) | `history-policy` input | Which success can close a failure Issue? |
 | --- | --- | --- |

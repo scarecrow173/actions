@@ -101,8 +101,10 @@ test("generations without an explicit history policy never modify Issues",t=>{
  const f=fixture(t,{env:{INPUT_PROFILE:JSON.stringify(erasProfile),"INPUT_DRY-RUN":"false"}});
  assert.equal(f.call().status,1);assert.doesNotMatch(f.log(),/issues\?|actions\/workflows|POST|PATCH/);
 });
-for(const frontier of ["proof","native-failure"])for(const runKind of ["archived","current"])
-test("distributed "+frontier+" tracker cannot close from cover-only evidence; "+runKind,t=>{
+for(const frontier of ["proof","native-failure","ordinary-event","ordinary-reconcile"])for(const runKind of
+  (frontier.startsWith("ordinary") ? ["archived","current","missing-old-lane","mixed"] : ["archived","current"]))
+test("distributed "+frontier+" tracker applies the configured recovery proof; "+runKind,t=>{
+ const ordinary=frontier.startsWith("ordinary");
  const row=(id,conclusion,head_sha)=>({id,run_attempt:1,status:"completed",conclusion,head_sha,
    head_branch:branch,head_repository:{full_name:repo},repository:{full_name:repo},name:"Nightly Quality",
    path:".github/workflows/quality.yml",event:"push",updated_at:"2026-01-0"+id+"T00:00:00Z",
@@ -123,7 +125,13 @@ test("distributed "+frontier+" tracker cannot close from cover-only evidence; "+
  ]);
  for(const run of [old,fresh]) {
    const path="repos/"+repo+"/actions/runs/"+run.id;
-   api.set(path,run);api.set(path+"/attempts/1/jobs?per_page=100&page=1",jobs(run,runKind==="archived"?"Checkout before":"Checkout now"));
+   const proofRows=jobs(run,runKind==="current"?"Checkout now":"Checkout before");
+   if(ordinary && ["archived","mixed"].includes(runKind)) {
+     const j=structuredClone(proofRows.jobs[0]); j.id+=5; j.name="retired unit";
+     if(runKind==="mixed") j.steps[0].name="Checkout now";
+     proofRows.jobs.push(j); proofRows.total_count++;
+   }
+   api.set(path,run);api.set(path+"/attempts/1/jobs?per_page=100&page=1",proofRows);
  }
  const gh=`#!/usr/bin/env node
 const fs=require("node:fs");
@@ -134,12 +142,14 @@ const routes=new Map(${JSON.stringify([...api])});
 if(!routes.has(p)) process.exit(86);
 console.log(JSON.stringify(routes.get(p)));
 `;
- const f=fixture(t,{gh,env:{INPUT_PROFILE:JSON.stringify(erasProfile),"INPUT_HISTORY-POLICY":JSON.stringify({frontier}),
-   GITHUB_EVENT_NAME:frontier==="proof"?"workflow_run":"schedule"},payload:{repository:{full_name:repo},action:"completed",workflow_run:fresh}});
+ const cfg=ordinary ? {workflowFile:"quality.yml",requiredJobs:["build"],checkoutStep:"Checkout now",
+   priorCheckoutInventory:{checkoutStep:"Checkout before",additionalRequiredJobs:["retired unit"]}} : erasProfile;
+ const f=fixture(t,{gh,env:{INPUT_PROFILE:JSON.stringify(cfg),...(ordinary?{}:{"INPUT_HISTORY-POLICY":JSON.stringify({frontier})}),
+   GITHUB_EVENT_NAME:(frontier==="proof" || frontier==="ordinary-event")?"workflow_run":"schedule"},payload:{repository:{full_name:repo},action:"completed",workflow_run:fresh}});
  const result=f.call();assert.equal(result.status,0,result.stderr+"\n"+f.log());
  const report=JSON.parse(readFileSync(f.outputs().match(/^report-path=(.*)$/m)[1]));
  assert.equal(report.dryRun,true);assert.equal(report.canonical,7);
- assert.equal(report.actions.some(a=>a.type==="close-recovered"),runKind==="current");
+ assert.equal(report.actions.some(a=>a.type==="close-recovered"),runKind==="current" || (ordinary && runKind==="archived"));
  assert.match(f.log(),/runs\/2\/attempts\/1\/jobs/);
 });
 
