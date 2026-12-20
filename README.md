@@ -7,6 +7,8 @@ Independent CI components for GitHub.com. Pin each repository reference to a rev
 | [`verify-checkout`](actions/verify-checkout/action.yml) | Compare the actual Git HEAD with the event and optional expected SHA. Outputs `actual-sha`. | No token; the checkout step normally needs `contents: read`. |
 | [`setup-ci-toolchain`](actions/setup-ci-toolchain/action.yml) | Install the declared locked tools once; optionally restore Cargo downloads. | Standard Actions cache; writes only in main Full CI verify jobs. |
 | [`compiler-cache`](actions/compiler-cache/action.yml) | Start the locked sccache daemon, verify its effective mode and stop it in the Action post hook. | Job-scoped Actions cache credentials only for the daemon; no deployment or repository secret is required. |
+| [`ruviform-dep-access`](actions/ruviform-dep-access/action.yml) | Verify one locked Ruviform revision and configure temporary repository access. | Public HTTPS by default. An existing deploy key is allowed only in approved main Full CI jobs. |
+| [`pr-precheck`](actions/pr-precheck/action.yml) | Verify PR merge inputs, classify changed files, and warn on test growth without failing. | No token; requires both Git parents for a PR. |
 | [`setup-gpui-linux-deps`](actions/setup-gpui-linux-deps/action.yml) | Install one supported Ubuntu dependency profile for GPUI. | No token; requires `sudo` and the Ubuntu archive configuration supplied by the runner. |
 | [`track-ci`](actions/track-ci/action.yml) | Reconcile at most one open CI failure issue per repository/workflow/branch. | `contents: read`, `actions: read`, `issues: read` for dry-run; `issues: write` to update. Requires `gh` (preinstalled on GitHub-hosted Ubuntu). |
 
@@ -46,6 +48,46 @@ an active remote read-only cache cannot prove its effective mode and zero
 successful writes. Main writer statistics are best effort. Set `disable: "true"`
 to skip the cache. If adopting from an existing namespace, pass that exact
 `namespace`, for example `audiolens-v1-Linux` in AudioLens.
+
+## Ruviform dependency access
+
+Call `ruviform-dep-access` after verifying the checkout. With the default
+`verify_lockfile: "true"`, the action rejects Ruviform branch or revision
+overrides in Cargo.toml and emits the one committed Cargo.lock revision as
+`resolved_sha`. Cargo must still fetch and build with `--locked`; the action
+does not update the lock or resolve dependencies.
+
+An empty `deploy_key` probes the canonical public HTTPS repository without
+ambient Git credentials. Pass a repository's existing read-only Ruviform
+deploy key only in its approved main Full CI jobs. Never pass it to a pull
+request or merge group. A configured key that fails does not fall back to
+anonymous access. The deploy key and the verified GitHub host keys are
+temporary files; the post hook removes them and the job-scoped Git URL rewrite.
+The separate Windows virtual-endpoint workflow is not moved by this action.
+
+## PR diff precheck
+
+Use `pr-precheck` after checking out and verifying GitHub's tested merge
+commit, including both immediate parents. Run it before tools and builds.
+It compares the merge with the verified base, not the unmerged PR branch.
+The JSON `changed_files` output is for callers to parse as data, not
+interpolate into shell code. The `skip` allowlist is root README, CHANGELOG
+and CONTRIBUTING Markdown (including locale suffixes) and prose under `docs/`
+(`.md`, `.rst`, `.adoc`, excluding agent instructions). Only changes to crate
+Rust sources may use `adaptive`; build scripts, manifests, fixtures and other
+assets use `full`, as does crate Markdown because Rustdoc can include it.
+Unknown files or unverifiable provenance also use `full`. Merge groups always
+select `mq-full`. A `skip` only bypasses the build; keep repository-specific
+documentation checks.
+
+The test-size check only warns. `allow-large-tests` or a nonempty
+`Test-Ratchet-Override: <reason>` line silences the warning, not the tests.
+For local preflight, import the pure `analyzeDiff(files, { override })` helper
+from the pinned `actions/pr-precheck/dist/index.mjs` bundle. Pass pairs of
+`{ path, base?, head? }` text snapshots; an absent side means the file did not
+exist. It returns signed test/source line and test-count deltas and a boolean
+`warning`. It does not run Git, require credentials, or emit a workflow verdict.
+
 
 ## GPUI on Ubuntu
 

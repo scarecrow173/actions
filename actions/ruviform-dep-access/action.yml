@@ -1,0 +1,19 @@
+name: Configure locked Ruviform dependency access
+description: Verify the Ruviform dependency revision, then configure anonymous or permitted Full CI SSH access.
+inputs:
+  deploy_key:
+    description: Optional read-only Ruviform Deploy Key; accepted only from approved main Full CI jobs.
+    default: ""
+  verify_lockfile:
+    description: Verify that Cargo resolves Ruviform through one committed revision.
+    default: "true"
+outputs:
+  resolved_sha:
+    description: The single verified Ruviform commit SHA when lock verification is enabled.
+  mode:
+    description: anonymous or deploy_key.
+runs:
+  using: node24
+  main: dist/index.mjs
+  post: dist/index.mjs
+  post-if: always()
