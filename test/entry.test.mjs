@@ -142,3 +142,23 @@ console.log(JSON.stringify(routes.get(p)));
  assert.equal(report.actions.some(a=>a.type==="close-recovered"),runKind==="current");
  assert.match(f.log(),/runs\/2\/attempts\/1\/jobs/);
 });
+
+for (const [padding, passes] of [[16_384,true],[90_112,false]]) {
+  test("history transport "+(passes?"accepts ordinary large":"rejects oversized")+" pages before any write",t=>{
+    const gh=`#!/usr/bin/env node
+const fs=require("node:fs"),a=process.argv.slice(2),endpoint=a[1];
+fs.appendFileSync(process.env.HOME+"/requests",JSON.stringify(a)+"\\n");
+if(a[0]!=="api" || a.includes("-f") || a.includes("-X"))process.exit(85);
+if(endpoint.includes("/actions/workflows/")) console.log(JSON.stringify({total_count:100,
+  workflow_runs:Array.from({length:100},(_,i)=>({id:i+1,head_branch:"elsewhere",display_title:"x".repeat(${padding})}))}));
+else if(endpoint.includes("/branches/")) console.log(JSON.stringify({commit:{sha:"${sha}"}}));
+else if(!endpoint.includes("/issues?"))process.exit(86);
+`;
+    const f=fixture(t,{gh}); const r=f.call();
+    assert.equal(r.status,passes?0:1,r.stderr);
+    assert.match(f.log(),/quality\.yml\/runs/);
+    assert.doesNotMatch(f.log(),/"-f"|"-X"/);
+    if(passes) assert.match(f.outputs(),/^report-path=/m);
+    else { assert.equal(f.outputs(),""); assert.doesNotMatch(f.log(),/\/branches\//); }
+  });
+}
