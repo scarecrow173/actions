@@ -15,7 +15,7 @@ const cfgTest = /^\s*#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]/;
 const testAttr = /^\s*#\s*\[\s*test\s*\]/;
 type Pair = { path: string; base?: string; head?: string };
 type Change = { path: string; oldMode: string; newMode: string };
-type Outcome = { skip: boolean; mode: "skip" | "adaptive" | "full" | "mq-full"; paths: string[] };
+type Outcome = { skip: boolean; mode: "skip" | "adaptive" | "full"; paths: string[] };
 const full: Outcome = { skip: false, mode: "full", paths: [] };
 
 function sourceCounts(path: string, source?: string) {
@@ -139,10 +139,6 @@ function metrics(result: ReturnType<typeof analyzeDiff>) {
 }
 
 async function main() {
-  if (process.env.GITHUB_EVENT_NAME === "merge_group") {
-    report({ skip: false, mode: "mq-full", paths: [] });
-    return;
-  }
   const env = process.env;
   if (env.GITHUB_EVENT_NAME !== "pull_request") { report(full); return; }
   try {
