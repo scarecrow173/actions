@@ -7,8 +7,9 @@ read -r -a tools <<< "$CI_TOOLS"
 [[ -n ${tools[0]:-} ]] || fail 'Expected at least one CI tool'
 enable_tools=
 install_args=--locked
+tool_selector='^[a-zA-Z0-9][a-zA-Z0-9._+:/-]*(@[a-zA-Z0-9][a-zA-Z0-9._+:/-]*)?$'
 for tool in "${tools[@]}"; do
-  [[ $tool =~ ^[a-zA-Z0-9][a-zA-Z0-9._+:/-]*(@[a-zA-Z0-9][a-zA-Z0-9._+:/-]*)?$ ]] ||
+  [[ $tool =~ $tool_selector ]] ||
     fail 'An invalid CI tool selector was supplied'
   name=${tool%%@*}
   # Bash 3.2 considers a zero-length array unbound under nounset.
