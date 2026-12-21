@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { canUseDeployKey, knownHosts, resolvedRevision } from "../actions/ruviform-dep-access/dist/index.mjs";
+import { canUseDeployKey, createGitProbeEnv, knownHosts, resolvedRevision } from "../actions/ruviform-dep-access/dist/index.mjs";
 
 const entry = fileURLToPath(new URL("../actions/ruviform-dep-access/dist/index.mjs", import.meta.url));
 const source = "https://github.com/scarecrow173/ruviform.git";
@@ -54,7 +54,8 @@ function fixture(t) {
     "#!/bin/sh", "set -eu",
     'printf "%s\\n" "$@" >> "' + receipt + '"',
     'test "${INPUT_DEPLOY_KEY-}" = "" && test "${ACTIONS_RUNTIME_TOKEN-}" = "" && test "${GITHUB_TOKEN-}" = ""',
-    'test "$HOME" = "$PWD" && test "$GIT_CONFIG_NOSYSTEM" = 1 && test "$GIT_CONFIG_GLOBAL" = /dev/null',
+    'test "$HOME" = "$PWD" && test "$GIT_CONFIG_NOSYSTEM" = 1 && test "$GIT_CONFIG_GLOBAL" = "$PWD/empty.gitconfig"',
+    'test -f "$GIT_CONFIG_GLOBAL" && test ! -s "$GIT_CONFIG_GLOBAL" && test "$(stat -c %a "$GIT_CONFIG_GLOBAL")" = 600',
     'test "$1" = "-c" && test "$2" = "credential.helper=" && test "$3" = "ls-remote"',
     'if test "$5" = "git@github.com:scarecrow173/ruviform.git"; then',
     '  printf "%s" "$GIT_SSH_COMMAND" | grep -q StrictHostKeyChecking=yes',
@@ -62,6 +63,7 @@ function fixture(t) {
     '  if test -f "' + join(root,"fail-key") + '"; then exit 3; fi',
     'else',
     '  test "${GIT_SSH_COMMAND-}" = ""',
+    '  if test -f "' + join(root,"fail-public") + '"; then printf "fatal: could not open empty.gitconfig; fake-auth@private.invalid\\n" >&2; exit 128; fi',
     'fi',
   ].join("\n") + "\n", { mode: 0o755 });
   const run = (opts = {}) => spawnSync(process.execPath, ["--import", pathToFileURL(harness).href, entry], {
@@ -115,8 +117,46 @@ test("Node24 dist denies unapproved events and never falls back from a failed ke
   writeFileSync(join(failed.root, "fail-key"), "");
   const result = failed.run({ INPUT_DEPLOY_KEY: "dummy" });
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /anonymous access was not attempted/);
+  assert.match(result.stderr, /anonymous access was not attempted\. \(git-exit\)/);
   assert.match(failed.receipt(), /git@github\.com:/);
   assert.doesNotMatch(failed.receipt(), /https:/);
   assert.deepEqual(readdirSync(failed.temp), []);
+});
+
+test("the portable probe env gives real Git a regular empty config and excludes external credentials", t => {
+  const root = mkdtempSync(join(tmpdir(), "actions-git-env-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const outside = join(root, "external.gitconfig"), isolated = join(root, "isolated");
+  mkdirSync(isolated);
+  writeFileSync(outside, '[credential]\nhelper = custom-credential-fixture\n');
+  const environment = createGitProbeEnv(isolated, {
+    ...process.env, HOME: root, GIT_CONFIG_GLOBAL: outside, GIT_CONFIG_SYSTEM: outside,
+    GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "credential.helper", GIT_CONFIG_VALUE_0: "not-allowed",
+    GIT_SSH_COMMAND: "not allowed", GH_TOKEN: "never inherit", HTTPS_PROXY: "https://fake-auth@private.invalid",
+  });
+  assert.equal(environment.GIT_CONFIG_GLOBAL, join(isolated, "empty.gitconfig"));
+  assert.equal(environment.HOME, isolated);
+  assert.equal(environment.GIT_CONFIG_NOSYSTEM, "1");
+  assert.equal(environment.GIT_CEILING_DIRECTORIES, root);
+  assert.ok(statSync(environment.GIT_CONFIG_GLOBAL).isFile());
+  assert.equal(statSync(environment.GIT_CONFIG_GLOBAL).size, 0);
+  assert.ok(!["GIT_CONFIG_SYSTEM", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_SSH_COMMAND", "GH_TOKEN", "HTTPS_PROXY"]
+    .some((name) => Object.hasOwn(environment, name)));
+  const result = spawnSync("git", ["-c", "credential.helper=", "config", "--list"], {
+    cwd: isolated, env: environment, encoding: "utf8", timeout: 5_000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "credential.helper=");
+});
+
+test("Node24 dist reports only a safe Git failure category and removes anonymous config", linux, t => {
+  const f = fixture(t);
+  writeFileSync(join(f.root, "fail-public"), "");
+  const result = f.run();
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /^::error::Anonymous Ruviform access failed; no other authentication was attempted\. \(git-config\)\s*$/);
+  assert.doesNotMatch(result.stderr + result.stdout + f.got(), /fake-auth|private\.invalid|empty\.gitconfig/);
+  assert.doesNotMatch(f.got(), /^mode=/m);
+  assert.doesNotMatch(f.receipt(), /git@github\.com:/);
+  assert.deepEqual(readdirSync(f.temp), []);
 });
