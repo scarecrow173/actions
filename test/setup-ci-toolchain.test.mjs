@@ -14,7 +14,7 @@ const verified = {
   GITHUB_WORKFLOW_REF: "owner/repo/.github/workflows/ci.yml@refs/heads/main", GITHUB_JOB: "verify",
 };
 
-function invoke(t, extra = {}) {
+function invoke(t, extra = {}, shell = "bash") {
   const dir = mkdtempSync(join(tmpdir(), "setup-ci-action-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const output = join(dir, "output");
@@ -24,7 +24,7 @@ function invoke(t, extra = {}) {
     CI_TOOLS: "rust@1.100.0 sccache node", CI_CACHE_SAVE: "true", CI_RESTORE_CARGO: "true",
     CI_CARGO_SUFFIX: "ui-gpui", CI_MISE_VERSION: "", CI_MISE_HASH: "a".repeat(64),
     CI_CARGO_HASH: "b".repeat(64), CI_RUNNER_OS: "Linux", ...verified, ...extra };
-  const status = spawnSync("bash", [script], { env, encoding: "utf8" });
+  const status = spawnSync(shell, [script], { env, encoding: "utf8" });
   return { status, output: readFileSync(output, "utf8"), env: readFileSync(environment, "utf8") };
 }
 
@@ -59,13 +59,48 @@ test("untrusted events, tag main, different workflows and non-writer jobs cannot
 test("rejects control characters, switches, duplicate tools and invalid paths", (t) => {
   for (const override of [{ CI_TOOLS: "rust\nsave=true" }, { CI_TOOLS: "rust --force" },
     { CI_TOOLS: "rust rust@1.100.0" }, { CI_TOOLS: "rust;echo" }, { CI_CARGO_SUFFIX: "../msrv" },
-    { CI_CARGO_HASH: "" }, { CI_MISE_VERSION: "latest" }, { CI_CACHE_SAVE: "yes" }]) {
+    { CI_CARGO_HASH: "" }, { CI_MISE_VERSION: "latest" }, { CI_CACHE_SAVE: "yes" }, { CI_TOOLS: "   " }]) {
     const actual = invoke(t, override);
     assert.notEqual(actual.status.status, 0);
     assert.equal(actual.output, "");
     assert.equal(actual.env, "");
   }
 });
+test("tool names are ordered and only exact duplicates are rejected", (t) => {
+  const actual = invoke(t, { CI_TOOLS: "node node-lts aqua:mozilla/sccache@0.19.0" });
+  assert.equal(actual.status.status, 0, actual.status.stderr);
+  assert.equal(actual.env, "MISE_ENABLE_TOOLS=node,node-lts,aqua:mozilla/sccache\n");
+  assert.match(actual.output, /install_args=--locked node node-lts aqua:mozilla\/sccache@0.19.0\n/);
+  const repeat = invoke(t, { CI_TOOLS: "node node-lts node@26.12.1" });
+  assert.notEqual(repeat.status.status, 0);
+  assert.match(repeat.status.stderr, /Repeated CI tool selector/);
+  assert.equal(repeat.output + repeat.env, "");
+});
+
+const bash32 = process.env.BASH32_TEST_BIN;
+test("genuine Bash 3.2 reads valid Mac tools and retains fail-closed validation", { skip: !bash32 }, (t) => {
+  const version = spawnSync(bash32, ["--version"], { encoding: "utf8" });
+  assert.equal(version.status, 0, version.stderr);
+  assert.match(version.stdout, /^GNU bash, version 3\.2\./);
+  const mac = { CI_RUNNER_OS: "macOS", GITHUB_JOB: "verify-macos", CI_TOOLS: "rust@1.100.0 node sccache" };
+  for (const [extra, outcome] of [[{}, "true"], [{ GITHUB_EVENT_NAME: "pull_request" }, "false"]]) {
+    const proven = invoke(t, { ...mac, ...extra }, bash32);
+    assert.equal(proven.status.status, 0, proven.status.stderr);
+    assert.equal(proven.env, "MISE_ENABLE_TOOLS=rust,node,sccache\n");
+    assert.match(proven.output, /install_args=--locked rust@1.100.0 node sccache\n/);
+    assert.match(proven.output, /cargo_cache_key=macOS-cargo-ui-gpui-b{64}\n/);
+    assert.ok(proven.output.includes("save=" + outcome + "\n"));
+  }
+  for (const [value, message] of [["  ", /Expected at least one CI tool/],
+    ["rust@1.100.0 node rust@1.99.0", /Repeated CI tool selector/],
+    ["rust --force", /invalid CI tool selector/], ["rust\nsave=true", /space-separated list/]]) {
+    const denied = invoke(t, { ...mac, CI_TOOLS: value }, bash32);
+    assert.notEqual(denied.status.status, 0);
+    assert.match(denied.status.stderr, message);
+    assert.equal(denied.output + denied.env, "");
+  }
+});
+
 test("manifest contains a single pinned standard mise setup and only trusted Cargo save path", () => {
   const { runs } = parseActionManifest(readFileSync(manifest, "utf8"), String(manifest));
   const [validate, mise, reader, writer] = runs.steps;

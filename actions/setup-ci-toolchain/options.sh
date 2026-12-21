@@ -4,20 +4,20 @@ fail() { printf '::error::%s\n' "$1" >&2; exit 1; }
 
 [[ ${CI_TOOLS:-} =~ ^[a-zA-Z0-9._+/@:\ -]+$ ]] || fail 'Expected a space-separated list of mise tools'
 read -r -a tools <<< "$CI_TOOLS"
-(("${#tools[@]}" > 0)) || fail 'Expected at least one CI tool'
-names=()
+[[ -n ${tools[0]:-} ]] || fail 'Expected at least one CI tool'
+enable_tools=
+install_args=--locked
+tool_selector='^[a-zA-Z0-9][a-zA-Z0-9._+:/-]*(@[a-zA-Z0-9][a-zA-Z0-9._+:/-]*)?$'
 for tool in "${tools[@]}"; do
-  [[ $tool =~ ^[a-zA-Z0-9][a-zA-Z0-9._+:/-]*(@[a-zA-Z0-9][a-zA-Z0-9._+:/-]*)?$ ]] ||
+  [[ $tool =~ $tool_selector ]] ||
     fail 'An invalid CI tool selector was supplied'
   name=${tool%%@*}
-  for other in "${names[@]}"; do
-    [[ $name != "$other" ]] || fail 'Repeated CI tool selector'
-  done
-  names+=("$name")
+  # Bash 3.2 considers a zero-length array unbound under nounset.
+  # The validated names cannot contain commas, so match the whole name.
+  [[ ",$enable_tools," != *",$name,"* ]] || fail 'Repeated CI tool selector'
+  enable_tools+="${enable_tools:+,}$name"
+  install_args+=" $tool"
 done
-install_args=--locked
-for tool in "${tools[@]}"; do install_args+=" $tool"; done
-enable_tools=$(IFS=,; printf '%s' "${names[*]}")
 [[ $CI_CACHE_SAVE == true || $CI_CACHE_SAVE == false ]] || fail 'Invalid cache_save Boolean'
 [[ $CI_RESTORE_CARGO == true || $CI_RESTORE_CARGO == false ]] || fail 'Invalid restore_cargo_cache Boolean'
 [[ ${CI_MISE_HASH:-} =~ ^[0-9a-f]{64}$ ]] || fail 'Expected checked-out mise configuration or lock files'
