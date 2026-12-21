@@ -88,12 +88,29 @@ test("Node24 dist uses real two parents and changed files; rejects different SHA
   assert.deepEqual(fixture.run({ pr: { base: { sha: fixture.head, repo: fixture.repo } } }).outputs, full);
   assert.deepEqual(fixture.run({ pr: { draft: true } }).outputs, full);
   assert.deepEqual(fixture.run({ pr: { head: { sha: fixture.head, repo: { full_name: "somebody/fork" } } } }).outputs, full);
-  assert.deepEqual(fixture.run({ env: { GITHUB_EVENT_NAME: "merge_group" } }).outputs, { ...full, mode: "mq-full" });
+});
+test("Node24 dist uses ordinary full scope for non-PR events even with a valid docs PR fixture", t => {
+  const fixture = mockPR(t, "docs/overview.md", "# Overview\n");
+  assert.equal(fixture.run().outputs.mode, "skip");
+  for (const eventName of ["merge_group", "push", "workflow_dispatch"]) {
+    const run = fixture.run({ env: { GITHUB_EVENT_NAME: eventName } });
+    assert.deepEqual(run.outputs, { skip: "false", mode: "full", changed_files: "[]" }, eventName);
+    assert.equal(run.stdout, "", eventName);
+    assert.equal(run.summary, "", eventName);
+  }
+});
+test("Node24 dist keeps full scope for a genuine PR changing a workspace input", t => {
+  const fixture = mockPR(t, "Cargo.toml", "[workspace]\n");
+  assert.deepEqual(fixture.run().outputs, {
+    skip: "false", mode: "full", changed_files: '["Cargo.toml"]',
+  });
 });
 test("Node24 dist warns without failing selected verification; named overrides work", t => {
   const fixture = mockPR(t, "crates/app/tests/example.rs", file(21));
   let run = fixture.run();
-  assert.equal(run.outputs.mode, "adaptive");
+  assert.deepEqual(run.outputs, {
+    skip: "false", mode: "adaptive", changed_files: '["crates/app/tests/example.rs"]',
+  });
   assert.match(run.stdout, /::warning::Test growth/);
   assert.match(run.summary, /net 42 lines \/ 21 tests/);
   run = fixture.run({ pr: { labels: [{ name: "allow-large-tests" }] } });

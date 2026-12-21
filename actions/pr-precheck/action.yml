@@ -4,7 +4,7 @@ outputs:
   skip:
     description: true only for a trusted, nonempty docs-only diff.
   mode:
-    description: skip, adaptive, full or mq-full.
+    description: skip, adaptive, or full.
   changed_files:
     description: JSON array of changed paths for the tested merge.
 runs:

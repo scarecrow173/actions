@@ -77,9 +77,9 @@ and CONTRIBUTING Markdown (including locale suffixes) and prose under `docs/`
 (`.md`, `.rst`, `.adoc`, excluding agent instructions). Only changes to crate
 Rust sources may use `adaptive`; build scripts, manifests, fixtures and other
 assets use `full`, as does crate Markdown because Rustdoc can include it.
-Unknown files or unverifiable provenance also use `full`. Merge groups always
-select `mq-full`. A `skip` only bypasses the build; keep repository-specific
-documentation checks.
+Unknown files or unverifiable PR provenance also use `full`. Non-PR events
+report `full` with no changed files. A `skip` only bypasses the build; keep
+repository-specific documentation checks.
 
 The test-size check only warns. `allow-large-tests` or a nonempty
 `Test-Ratchet-Override: <reason>` line silences the warning, not the tests.

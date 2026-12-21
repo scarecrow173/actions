@@ -125,10 +125,6 @@ function metrics(result) {
   }
 }
 async function main() {
-  if (process.env.GITHUB_EVENT_NAME === "merge_group") {
-    report({ skip: false, mode: "mq-full", paths: [] });
-    return;
-  }
   const env = process.env;
   if (env.GITHUB_EVENT_NAME !== "pull_request") {
     report(full);
