@@ -433,3 +433,36 @@ test("new history opt-in retains historical Mac semantics and detects mixed atte
   assert.match(p.assess(target, read).reasons.join(), /mixed/);
   await assert.rejects(p.readAttempt(fake(target, { exact, history: exact }).request, repo, target), /prior attempt/);
 });
+
+const modern = { ...PACKED, generation: "v4", checkoutStep: "Checkout v4",
+  markers: PACKED.requiredJobs.map(job => ({job, step: "Verify v4"})) };
+const multi = { ...config, observedCheckoutInventory: modern, priorObservedCheckoutInventories: [PACKED] };
+
+test("observed history rejects ambiguous selectors and malformed entries", () => {
+  for (const prior of [null, [], [null], [PACKED, PACKED], [{...PACKED, generation: "v4"}],
+      [{...PACKED, checkoutStep: modern.checkoutStep}], [{...PACKED, checkoutStep: "Verify v4"}],
+      [{...PACKED, markers: []}]]) {
+    assert.throws(() => createProof({...multi, priorObservedCheckoutInventories: prior}), TypeError);
+  }
+  assert.throws(() => createProof({...config, priorObservedCheckoutInventories: [PACKED]}), TypeError);
+});
+
+test("checkout selects exactly one observed contract across complete and partial reruns", async () => {
+  const p = createProof(multi);
+  const target = {...run, attempt: 2};
+  const modernRows = attempt => packedRows(attempt).map(row => ({...row,
+    steps: [step(modern.checkoutStep), step("Verify v4")]}));
+  for (const [rows, other, generation] of [[packedRows, modernRows, "v3"], [modernRows, packedRows, "v4"]]) {
+    const exact = rows(2).slice(0, 1);
+    const read = await p.readAttempt(fake(target, {exact, history: [...rows(1), ...exact]}).request, repo, target);
+    assert.equal(p.assess(target, read).outcome, "verified");
+    assert.equal(p.assess(target, read).generation, generation);
+    const wrong = rows(1);
+    wrong[0].steps[1] = other(1)[0].steps[1];
+    assert.equal(p.assess(run, wrong).outcome, "failure");
+    const complete = rows(2);
+    const mixed = fake(target, {exact: complete, history: [...other(1), ...complete]});
+    assert.equal(p.assess(target, await p.readAttempt(mixed.request, repo, target)).outcome, "unverified");
+    assert.notEqual(p.assess(run, rows(1).map(row => ({...row, steps: row.steps.slice(1)}))).outcome, "verified");
+  }
+});

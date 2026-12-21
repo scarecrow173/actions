@@ -59,8 +59,10 @@ function observe(job, policy) {
   }
   return { name: policy.observedJob, conclusion, reportedConclusion, runAttempt: job?.run_attempt ?? null };
 }
-function assessObservedInventory(run2, rows, policy) {
-  if (!rows.some((job) => hasStep(job, policy.checkoutStep))) return void 0;
+function assessObservedInventory(run2, rows, current, history = []) {
+  const selected = [current, ...history].filter((p) => rows.some((job) => hasStep(job, p.checkoutStep)));
+  const policy = selected[0];
+  if (!policy) return void 0;
   const latest = /* @__PURE__ */ new Map();
   for (const job of rows) {
     const earlier = latest.get(job.name);
@@ -68,7 +70,7 @@ function assessObservedInventory(run2, rows, policy) {
   }
   const jobs = [...latest.values()];
   const base = { jobs, generation: policy.generation };
-  if (rows.some((job) => policy.legacy.jobs.includes(job.name) || policy.legacy.steps.some((marker) => hasStep(job, marker)))) {
+  if (selected.length > 1 || rows.some((job) => policy.legacy.jobs.includes(job.name) || policy.legacy.steps.some((marker) => hasStep(job, marker)))) {
     return { ...base, outcome: "unverified", reasons: ["mixed CI checkout inventories"] };
   }
   const reasons = [];
@@ -321,7 +323,7 @@ var REPO_RE = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,99}\/[a-zA-Z0-9_.-]{1,100}$/;
 var OPTIONAL_NOT_RUN = /* @__PURE__ */ new Set(["cancelled", "abandoned", "skipped"]);
 var NEGATIVE = /* @__PURE__ */ new Set(["failure", "skipped", "cancelled", "abandoned", "timed_out", "startup_failure"]);
 var STEP_FAILURE = /* @__PURE__ */ new Set(["failure", "timed_out", "startup_failure"]);
-var FIELDS = /* @__PURE__ */ new Set(["workflowFile", "checkoutStep", "requiredJobs", "optionalJobs", "optionalNotRunConclusions", "legacySummaryJobs", "jobEvidence", "generations", "successfulJobStartupFailure", "priorCheckoutInventory", "observedCheckoutInventory"]);
+var FIELDS = /* @__PURE__ */ new Set(["workflowFile", "checkoutStep", "requiredJobs", "optionalJobs", "optionalNotRunConclusions", "legacySummaryJobs", "jobEvidence", "generations", "successfulJobStartupFailure", "priorCheckoutInventory", "observedCheckoutInventory", "priorObservedCheckoutInventories"]);
 var PER_PAGE = 100;
 var MAX_PAGES = 10;
 function validText2(value) {
@@ -389,7 +391,7 @@ function validateProofProfile(raw) {
   const holdStartup = input2.successfulJobStartupFailure === "hold";
   const generations = input2.generations === void 0 ? void 0 : validateGenerationProof(input2.generations, requiredJobs, input2.checkoutStep, jobEvidence);
   const signals = generations?.generations.signals ?? [];
-  const observedCheckoutInventory = input2.observedCheckoutInventory === void 0 ? void 0 : validateObservedInventory(input2.observedCheckoutInventory, Object.freeze({
+  const legacy = Object.freeze({
     steps: Object.freeze([
       input2.checkoutStep,
       ...priorCheckoutInventory ? [priorCheckoutInventory.checkoutStep] : [],
@@ -397,7 +399,22 @@ function validateProofProfile(raw) {
     ]),
     jobs: Object.freeze([...legacySummaryJobs, ...signals.filter((s) => s.kind === "job").map((s) => s.name)]),
     generations: Object.freeze(generations?.generations.eras.map((era) => era.id) ?? [])
-  }));
+  });
+  const observedCheckoutInventory = input2.observedCheckoutInventory === void 0 ? void 0 : validateObservedInventory(input2.observedCheckoutInventory, legacy);
+  const priorObservedCheckoutInventories = (() => {
+    const raw2 = input2.priorObservedCheckoutInventories;
+    if (raw2 === void 0) return;
+    if (!observedCheckoutInventory || !Array.isArray(raw2) || !raw2.length || raw2.length > 250) {
+      throw new TypeError("prior observed inventories require a current inventory and 1-250 prior entries");
+    }
+    const history = Array.from(raw2, (item) => validateObservedInventory(item, legacy));
+    const policies = [observedCheckoutInventory, ...history];
+    const checkouts = new Set(policies.map((p) => p.checkoutStep));
+    if (checkouts.size !== policies.length || new Set(policies.map((p) => p.generation)).size !== policies.length || policies.some((p) => p.markers.some((m) => checkouts.has(m.step)))) {
+      throw new TypeError("observed generations and checkout markers must be distinct");
+    }
+    return Object.freeze(history);
+  })();
   return Object.freeze({
     holdStartup,
     generations,
@@ -409,6 +426,7 @@ function validateProofProfile(raw) {
     optionalNotRunConclusions,
     legacySummaryJobs,
     jobEvidence,
+    ...priorObservedCheckoutInventories === void 0 ? {} : { priorObservedCheckoutInventories },
     ...observedCheckoutInventory === void 0 ? {} : { observedCheckoutInventory }
   });
 }
@@ -508,7 +526,7 @@ function createProof(raw) {
       return { outcome: "unverified", reasons: [error instanceof Error ? error.message : String(error)], notRun, declaredNotRun, jobs: [] };
     }
     if (profile.observedCheckoutInventory) {
-      const packed = assessObservedInventory(run2, rows, profile.observedCheckoutInventory);
+      const packed = assessObservedInventory(run2, rows, profile.observedCheckoutInventory, profile.priorObservedCheckoutInventories);
       if (packed) return { ...packed, notRun, declaredNotRun };
     }
     if (profile.generations) {
@@ -1388,8 +1406,12 @@ async function run({ payload, client, scope: inputScope, proof, reconcile = fals
     return compared.get(key);
   };
   const storedFailure = mergedState?.failure;
-  const packedGeneration = proof.profile.observedCheckoutInventory?.generation;
-  const isPacked = (v) => packedGeneration !== void 0 && v.generation === packedGeneration;
+  const packedGenerations = /* @__PURE__ */ new Set();
+  if (proof.profile.observedCheckoutInventory) {
+    packedGenerations.add(proof.profile.observedCheckoutInventory.generation);
+    for (const prior of proof.profile.priorObservedCheckoutInventories ?? []) packedGenerations.add(prior.generation);
+  }
+  const isPacked = (v) => v.generation !== void 0 && packedGenerations.has(v.generation);
   const reflect = (c, v) => {
     c.run.fullCiVerification = v.outcome;
     if (v.generation !== void 0) c.run.proofGeneration = v.generation;
@@ -1453,7 +1475,7 @@ async function run({ payload, client, scope: inputScope, proof, reconcile = fals
       c.run.conclusion = "neutral";
     };
     for (const c of records) {
-      const maybePackedRed = historyPolicy.frontier === "native-failure" && packedGeneration !== void 0 && c === latestRawFailure && needsProof(c);
+      const maybePackedRed = historyPolicy.frontier === "native-failure" && packedGenerations.size > 0 && c === latestRawFailure && needsProof(c);
       if (historyPolicy.frontier === "proof") {
         if (failureBoundary && compareRunOrder(c.run, refOf(failureBoundary.run)) === "stale") break;
         if (storedFailure && compareRunOrder(c.run, storedFailure) === "stale") break;
@@ -1496,7 +1518,7 @@ async function run({ payload, client, scope: inputScope, proof, reconcile = fals
         neutral(c);
       }
       if (historyPolicy.frontier === "native-failure" && !promoted && v.outcome !== "retired-proof") {
-        if (maybePackedRed || packedGeneration === void 0 || !needsProof(latestRawFailure ?? null)) break;
+        if (maybePackedRed || packedGenerations.size === 0 || !needsProof(latestRawFailure ?? null)) break;
         nativeGreenFrontierRead = true;
       }
     }
@@ -1589,7 +1611,7 @@ async function run({ payload, client, scope: inputScope, proof, reconcile = fals
   const newest = pickNewest(evidence);
   const newestFailure = pickNewest(evidence.filter((c) => c.kind === "failure"));
   result.effective = newest;
-  if (packedGeneration !== void 0 && newest?.run.proofGeneration === packedGeneration && newest.run.fullCiVerification === "unverified") {
+  if (newest?.run.proofGeneration !== void 0 && packedGenerations.has(newest.run.proofGeneration) && newest.run.fullCiVerification === "unverified") {
     result.actions = result.applied = [{ type: "noop", reason: "packed-ci-proof:held" }];
     return result;
   }

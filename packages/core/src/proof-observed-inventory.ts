@@ -89,8 +89,11 @@ function observe(job: ProofJob | undefined, policy: ObservedInventory): Observed
   return {name: policy.observedJob, conclusion, reportedConclusion, runAttempt: job?.run_attempt ?? null};
 }
 
-export function assessObservedInventory(run: ProofRun, rows: ProofJob[], policy: ObservedInventory): PackedVerdict | undefined {
-  if (!rows.some(job => hasStep(job, policy.checkoutStep))) return undefined;
+export function assessObservedInventory(run: ProofRun, rows: ProofJob[], current: ObservedInventory,
+    history: readonly ObservedInventory[] = []): PackedVerdict | undefined {
+  const selected = [current, ...history].filter(p => rows.some(job => hasStep(job, p.checkoutStep)));
+  const policy = selected[0];
+  if (!policy) return undefined;
   const latest = new Map<string, ProofJob>();
   for (const job of rows) {
     const earlier = latest.get(job.name);
@@ -98,7 +101,7 @@ export function assessObservedInventory(run: ProofRun, rows: ProofJob[], policy:
   }
   const jobs = [...latest.values()];
   const base = { jobs, generation: policy.generation };
-  if (rows.some(job => policy.legacy.jobs.includes(job.name) ||
+  if (selected.length > 1 || rows.some(job => policy.legacy.jobs.includes(job.name) ||
       policy.legacy.steps.some(marker => hasStep(job, marker)))) {
     return { ...base, outcome: "unverified", reasons: ["mixed CI checkout inventories"] };
   }

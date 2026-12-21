@@ -39,7 +39,7 @@ const REPO_RE = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,99}\/[a-zA-Z0-9_.-]{1,100}$/;
 const OPTIONAL_NOT_RUN = new Set(["cancelled", "abandoned", "skipped"]);
 const NEGATIVE = new Set(["failure", "skipped", "cancelled", "abandoned", "timed_out", "startup_failure"]);
 const STEP_FAILURE = new Set(["failure", "timed_out", "startup_failure"]);
-const FIELDS = new Set<PropertyKey>(["workflowFile", "checkoutStep", "requiredJobs", "optionalJobs", "optionalNotRunConclusions", "legacySummaryJobs", "jobEvidence", "generations", "successfulJobStartupFailure", "priorCheckoutInventory", "observedCheckoutInventory"]);
+const FIELDS = new Set<PropertyKey>(["workflowFile", "checkoutStep", "requiredJobs", "optionalJobs", "optionalNotRunConclusions", "legacySummaryJobs", "jobEvidence", "generations", "successfulJobStartupFailure", "priorCheckoutInventory", "observedCheckoutInventory", "priorObservedCheckoutInventories"]);
 const PER_PAGE = 100;
 const MAX_PAGES = 10;
 
@@ -126,15 +126,32 @@ export function validateProofProfile(raw: unknown) {
   const generations = input.generations === undefined ? undefined :
     validateGenerationProof(input.generations, requiredJobs, input.checkoutStep, jobEvidence);
   const signals = generations?.generations.signals ?? [];
+  const legacy = Object.freeze({
+    steps: Object.freeze([input.checkoutStep, ...(priorCheckoutInventory ? [priorCheckoutInventory.checkoutStep] : []),
+      ...signals.filter(s => s.kind === "step").map(s => s.name)]),
+    jobs: Object.freeze([...legacySummaryJobs, ...signals.filter(s => s.kind === "job").map(s => s.name)]),
+    generations: Object.freeze(generations?.generations.eras.map(era => era.id) ?? []),
+  });
   const observedCheckoutInventory = input.observedCheckoutInventory === undefined ? undefined :
-    validateObservedInventory(input.observedCheckoutInventory, Object.freeze({
-      steps: Object.freeze([input.checkoutStep, ...(priorCheckoutInventory ? [priorCheckoutInventory.checkoutStep] : []),
-        ...signals.filter(s => s.kind === "step").map(s => s.name)]),
-      jobs: Object.freeze([...legacySummaryJobs, ...signals.filter(s => s.kind === "job").map(s => s.name)]),
-      generations: Object.freeze(generations?.generations.eras.map(era => era.id) ?? []),
-    }));
+    validateObservedInventory(input.observedCheckoutInventory, legacy);
+  const priorObservedCheckoutInventories = (() => {
+    const raw = input.priorObservedCheckoutInventories;
+    if (raw === undefined) return;
+    if (!observedCheckoutInventory || !Array.isArray(raw) || !raw.length || raw.length > 250) {
+      throw new TypeError("prior observed inventories require a current inventory and 1-250 prior entries");
+    }
+    const history = Array.from(raw, item => validateObservedInventory(item, legacy));
+    const policies = [observedCheckoutInventory, ...history];
+    const checkouts = new Set(policies.map(p => p.checkoutStep));
+    if (checkouts.size !== policies.length || new Set(policies.map(p => p.generation)).size !== policies.length ||
+        policies.some(p => p.markers.some(m => checkouts.has(m.step)))) {
+      throw new TypeError("observed generations and checkout markers must be distinct");
+    }
+    return Object.freeze(history);
+  })();
   return Object.freeze({ holdStartup, generations, priorCheckoutInventory, workflowFile: input.workflowFile, checkoutStep: input.checkoutStep, requiredJobs,
     optionalJobs, optionalNotRunConclusions, legacySummaryJobs, jobEvidence,
+    ...(priorObservedCheckoutInventories === undefined ? {} : {priorObservedCheckoutInventories}),
     ...(observedCheckoutInventory === undefined ? {} : {observedCheckoutInventory}) });
 }
 
@@ -263,7 +280,7 @@ export function createProof(raw: unknown) {
       return { outcome: "unverified" as const, reasons: [error instanceof Error ? error.message : String(error)], notRun, declaredNotRun, jobs: [] };
     }
     if (profile.observedCheckoutInventory) {
-      const packed = assessObservedInventory(run, rows, profile.observedCheckoutInventory);
+      const packed = assessObservedInventory(run, rows, profile.observedCheckoutInventory, profile.priorObservedCheckoutInventories);
       if (packed) return { ...packed, notRun, declaredNotRun };
     }
     if (profile.generations) {

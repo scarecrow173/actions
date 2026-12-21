@@ -59,7 +59,7 @@ export function validateTrackerHistoryPolicy(raw: unknown): TrackerHistoryPolicy
 }
 
 export interface TrackerProof<Attempt = unknown> {
-  profile: { workflowFile: string; observedCheckoutInventory?: { generation: string } };
+  profile: { workflowFile: string; observedCheckoutInventory?: { generation: string }; priorObservedCheckoutInventories?: readonly { generation: string }[] };
   readAttempt(request: (path: string) => unknown, repo: string, run: ProofRun): Promise<Attempt>;
   assess(run: ProofRun, attempt: Attempt): Verification;
 }
@@ -1172,8 +1172,12 @@ export async function run<Attempt>({ payload, client, scope: inputScope, proof, 
     return compared.get(key)!;
   };
   const storedFailure = mergedState?.failure;
-  const packedGeneration = proof.profile.observedCheckoutInventory?.generation;
-  const isPacked = (v: Verification) => packedGeneration !== undefined && v.generation === packedGeneration;
+  const packedGenerations = new Set<string>();
+  if (proof.profile.observedCheckoutInventory) {
+    packedGenerations.add(proof.profile.observedCheckoutInventory.generation);
+    for (const prior of proof.profile.priorObservedCheckoutInventories ?? []) packedGenerations.add(prior.generation);
+  }
+  const isPacked = (v: Verification) => v.generation !== undefined && packedGenerations.has(v.generation);
   const reflect = (c: Candidate, v: Verification) => {
     c.run.fullCiVerification = v.outcome;
     if (v.generation !== undefined) c.run.proofGeneration = v.generation;
@@ -1247,7 +1251,7 @@ export async function run<Attempt>({ payload, client, scope: inputScope, proof, 
       // With observed-inventory opt-in only, read a decisive raw failure
       // before treating it as authoritative. Keep old native failures as
       // raw failures unless the explicitly selected packed policy applies.
-      const maybePackedRed = historyPolicy.frontier === "native-failure" && packedGeneration !== undefined &&
+      const maybePackedRed = historyPolicy.frontier === "native-failure" && packedGenerations.size > 0 &&
         c === latestRawFailure && needsProof(c);
       if (historyPolicy.frontier === "proof") {
         if (failureBoundary && compareRunOrder(c.run, refOf(failureBoundary.run)) === "stale") break;
@@ -1296,7 +1300,7 @@ export async function run<Attempt>({ payload, client, scope: inputScope, proof, 
         neutral(c);
       }
       if (historyPolicy.frontier === "native-failure" && !promoted && v.outcome !== "retired-proof") {
-        if (maybePackedRed || packedGeneration === undefined || !needsProof(latestRawFailure ?? null)) break;
+        if (maybePackedRed || packedGenerations.size === 0 || !needsProof(latestRawFailure ?? null)) break;
         // A newer green can be on a divergent revision. Before planning a
         // write about the earlier raw failure, inspect that decisive record;
         // read no additional green candidates beyond the original frontier.
@@ -1414,7 +1418,7 @@ export async function run<Attempt>({ payload, client, scope: inputScope, proof, 
   const newest = pickNewest(evidence);
   const newestFailure = pickNewest(evidence.filter((c) => c.kind === "failure"));
   result.effective = newest;
-  if (packedGeneration !== undefined && newest?.run.proofGeneration === packedGeneration &&
+  if (newest?.run.proofGeneration !== undefined && packedGenerations.has(newest.run.proofGeneration) &&
       newest.run.fullCiVerification === "unverified") {
     result.actions = result.applied = [{ type: "noop", reason: "packed-ci-proof:held" }];
     return result;
