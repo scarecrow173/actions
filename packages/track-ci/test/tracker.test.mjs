@@ -2146,3 +2146,39 @@ test("native-failure frontier proves an older raw red even when a newer green ha
   assert.equal(created.actions[0].type, "create");
   assert.equal(created.actions[0].state.failure.runId, 200);
 });
+
+for (const [oldId, newId] of [["v3", "v4"], ["v5", "v6"]]) {
+  const prior = {...PACKED_INVENTORY, generation: oldId};
+  const current = {...prior, generation: newId, checkoutStep: "Checkout " + newId,
+    markers: prior.markers.map(({job}) => ({job, step: "Verify " + newId}))};
+  const proof = createProof({workflowFile: scope.workflowFile, checkoutStep: CHECKOUT_STEP,
+    requiredJobs: REQUIRED_JOBS, observedCheckoutInventory: current, priorObservedCheckoutInventories: [prior]});
+  for (const policy of [prior, current]) {
+    test("native failure frontier uses the selected " + policy.generation + " contract for history and planning", async () => {
+      const rows = packedAttempt();
+      policy.markers.forEach(({step}, i) => { rows[i].steps = [check(policy.checkoutStep), check(step)]; });
+      const evaluate = () => run({scope, proof, reconcile: true, historyPolicy: {frontier: "native-failure"},
+        client: mockClient({history: [histRun(200, SHA_B, "failure", T2), histRun(150, SHA_A, "failure", T1)],
+          attemptJobs: {200: rows, 150: packedAttempt()}})});
+      const mac = await evaluate();
+      assert.equal(mac.effective.kind, "success");
+      assert.equal(mac.effective.run.proofGeneration, policy.generation);
+      assert.equal(mac.actions[0].type, "noop");
+
+      const historyClient = mockClient({
+        history: [histRun(300, SHA_C, "success", T3), histRun(200, SHA_B, "failure", T2)],
+        compareMap: { [SHA_B + "..." + SHA_C]: "diverged" },
+        attemptJobs: {200: rows, 300: packedAttempt("skipped")},
+      });
+      const history = await run({scope, proof, reconcile: true, historyPolicy: {frontier: "native-failure"},
+        client: historyClient});
+      assert.deepEqual(historyClient.proofCalls, [300, 200]);
+      assert.equal(history.actions[0].type, "noop");
+
+      rows[0].steps.pop();
+      assert.equal((await evaluate()).actions[0].type, "create");
+      rows[0].steps.push(check(policy === prior ? current.checkoutStep : prior.checkoutStep));
+      assert.equal((await evaluate()).actions[0].reason, "packed-ci-proof:held");
+    });
+  }
+}

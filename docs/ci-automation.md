@@ -105,6 +105,38 @@ If the all-attempt listing contradicts the exact attempt, the tracker does not t
 
 These profiles are replay fixtures and configuration examples, not implicit defaults. Shipping them does not activate an Issue writer in either repository.
 
+### Keep earlier observed checkout inventories
+
+Keep the current contract in `observedCheckoutInventory`. When a workflow changes
+its required steps, give the new checkout step a unique name and copy the old
+contract into `priorObservedCheckoutInventories`. For example, add these fields
+to the proof profile to keep verifying runs with the same job names.
+
+```json
+{
+  "observedCheckoutInventory": {
+    "generation": "v4", "checkoutStep": "Checkout v4",
+    "requiredJobs": ["build"], "observedJob": "macOS",
+    "markers": [{"job": "build", "step": "Build and test"}]
+  },
+  "priorObservedCheckoutInventories": [{
+    "generation": "v3", "checkoutStep": "Checkout v3",
+    "requiredJobs": ["build"], "observedJob": "macOS",
+    "markers": [{"job": "build", "step": "Run original checks"}]
+  }]
+}
+```
+
+Omit the array for a single inventory. It accepts 1–250 entries and requires
+the current inventory. Generation IDs and checkout names must be unique.
+A checkout name cannot double as a required verification step.
+The tracker checks all attempts for conflicting checkout markers and holds
+Issue writes on mixed evidence. With no observed checkout it uses the existing
+workflow rules. Each latest required job must pass the selected checkout and
+all its listed steps. A failed workflow counts as successful only when those
+checks pass and the current attempt reports a failure or timeout on the
+observed job that explains the result.
+
 ## Adopt safely
 
 Adopt read-only first: replay successful and failed runs, ambiguous ordering, optional cancellations, schema changes, partial reruns, stale/missing history and moved branch heads. Keep product jobs, OS acceptance rules, concurrency and issue ownership in the caller; do not adopt if any meaningful outcomes differ. Reverting the caller's pinned action restores its previous version.
